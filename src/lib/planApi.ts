@@ -10,6 +10,8 @@ const GIVE_UP_MS = 240_000;
 
 export interface ReadPlan extends Plan {
   floors: number;
+  /** Absent on answers cached or served before the scale check existed. */
+  has_scale?: boolean;
 }
 
 /** Error code from the API, or "network". The page maps it to a message. */
