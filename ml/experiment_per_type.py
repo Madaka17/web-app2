@@ -41,43 +41,10 @@ from prepare_data import (
     CATEGORICAL, FEATURES, TARGET, build_reference, build_training_frame,
     clean, load_raw, log_ppsqm, split,
 )
+from evaluate import make_models, pick_weights
 from train_models import (
-    OUT, PRIMARY_VIEW, app_views, as_categorical, build_models, fit_all,
-    metrics, predict_prices,
+    OUT, PRIMARY_VIEW, app_views, as_categorical, fit_all, metrics, predict_prices,
 )
-
-
-def pick_weights(val_pred: dict, y_val: np.ndarray, min_weight: float = 0.10) -> dict:
-    """Constrained grid search for blend weights, maximising validation R2 on baht.
-    Every model keeps at least min_weight, as in train_models.main()."""
-    grid = np.arange(0, 1.01, 0.05)
-    best, best_r2 = None, -np.inf
-    for wc in grid:
-        for wl in grid:
-            wx = 1 - wc - wl
-            if wx < -1e-9:
-                continue
-            wx = max(wx, 0.0)
-            if min(wc, wl, wx) < min_weight - 1e-9:
-                continue
-            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
-            r2 = metrics(y_val, blend)["R2"]
-            if r2 > best_r2:
-                best_r2, best = r2, (wc, wl, wx)
-    if best is None:
-        raise ValueError(f"no weight split satisfies min_weight={min_weight}")
-    return {"CatBoost": float(round(best[0], 2)),
-            "LightGBM": float(round(best[1], 2)),
-            "XGBoost": float(round(best[2], 2))}
-
-
-def make_models(quick: bool) -> dict:
-    models = build_models()
-    if quick:
-        models["CatBoost"].set_params(iterations=200)
-        models["LightGBM"].set_params(n_estimators=200)
-        models["XGBoost"].set_params(n_estimators=200)
-    return models
 
 
 def fit_arm(fit_frame, val_frame, views: dict, categories: dict, quick: bool) -> dict:

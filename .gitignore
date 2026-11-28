@@ -44,3 +44,6 @@ ml/train.log
 *.crt
 *.key
 __pycache__/
+
+# Progress and log output from long training runs (ml/).
+ml/train_logs/
