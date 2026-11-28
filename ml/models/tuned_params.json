@@ -1,0 +1,33 @@
+{
+  "CatBoost": {
+    "depth": 6,
+    "l2_leaf_reg": 2.296497906525096,
+    "random_strength": 0.40906626953379244,
+    "subsample": 0.9589996905661848
+  },
+  "LightGBM": {
+    "num_leaves": 116,
+    "min_child_samples": 44,
+    "subsample": 0.8826660414479035,
+    "colsample_bytree": 0.5444992558848127,
+    "reg_lambda": 0.007557873721529884,
+    "subsample_freq": 1
+  },
+  "XGBoost": {
+    "max_depth": 8,
+    "min_child_weight": 16.030668397077005,
+    "subsample": 0.964341953053865,
+    "colsample_bytree": 0.5181903868884613,
+    "reg_lambda": 9.46075224209691
+  },
+  "_meta": {
+    "config": "features_v2",
+    "n_trials": 40,
+    "best_mae": {
+      "CatBoost": 0.23267340524589739,
+      "LightGBM": 0.23558536483066966,
+      "XGBoost": 0.23471665252120363
+    },
+    "timestamp": "2026-11-28T23:15:17"
+  }
+}
