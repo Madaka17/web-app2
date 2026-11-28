@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from prepare_data import (
     CATEGORICAL, EXTRA_V2, FEATURES, OSM_FEATURES, TARGET, build_reference, build_training_frame,

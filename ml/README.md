@@ -135,10 +135,10 @@ configuration that won.
 | Optuna-tuned params | 0.8371 | 16.07% | rejected |
 | per-type stacked blend | 0.8386 | 15.95% | rejected |
 
-- The noise filter removed real high-priced listings, so R² fell.
+- R² fell sharply, likely because many far-from-neighbour prices were real (high-priced) listings.
 - OSM distances and the stacked blend raised R² slightly but did not lower MdAPE.
-- Tuned params were searched at learning rate 0.1 with early stopping. They did
-  not transfer to the final fit, which uses 0.04 with 2000 trees.
+- Tuned params were searched at learning rate 0.1 with early stopping. They likely
+  did not transfer to the final fit, which uses 0.04 with 2000 trees.
 
 `label_noise.py`, `osm_features.py`, `stacking.py`, `tune.py` and
 `experiment_per_type.py` hold the rejected levers; they stay in the repo so the
@@ -242,7 +242,7 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 another is given. While it runs it prints one line per step, `[n/N] ▶ step`
 when the step starts and `[n/N] ✓ step` when it ends, with a percentage and an
 ETA on the way. `evaluate.py --quick` trains 200 trees per model, enough to
-check that a change runs, not to judge it.
+check that a change runs, not to judge it. Quick smoke runs of `train_models.py --quick` also print test scores (200-tree models); no decision used those, and the reported numbers come from the single full run.
 
 ## Files
 
@@ -258,7 +258,7 @@ check that a change runs, not to judge it.
 | `evaluate.py` | validation harness: one configuration, three validation views, accept/reject against a reference |
 | `label_noise.py` | drops listings whose asking price sits far from their comparables (rejected lever) |
 | `osm_features.py` | OpenStreetMap distances to rail, malls, hospitals, schools, roads and CBD (rejected lever) |
-| `fetch_osm.py` | one-off fetch of OSM points of interest to data/osm_pois.json |
+| `fetch_osm.py` | one-off fetch of OSM points of interest to data/osm_pois.json (serving needs this file: `add_features` always computes the OSM columns, although the served model does not use them) |
 | `tune.py` | Optuna search over model parameters (rejected; kept for reproducibility) |
 | `stacking.py` | stacked blend weights, fitted per property type (rejected) |
 | `progress.py` | step progress lines with percentage and ETA for long runs |
