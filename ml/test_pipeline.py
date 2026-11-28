@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import joblib
@@ -9,10 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import prepare_data as pdata
-
 from prepare_data import (
-    CATEGORICAL, FEATURES, MAX_VALUE, MIN_VALUE, TARGET, TEST_YEARS,
+    CATEGORICAL, EXTRA_V2, FEATURES, MAX_VALUE, MIN_VALUE, TARGET, TEST_YEARS,
     add_features, build_reference, build_training_frame, clean, split, to_price,
 )
 
@@ -380,7 +379,7 @@ class TestFeaturesV2:
     def test_v2_columns_finite(self, sample):
         out, _ = clean(sample)
         f = add_features(out, build_reference(out))
-        assert np.isfinite(f[list(pdata.EXTRA_V2)].to_numpy()).all()
+        assert np.isfinite(f[list(EXTRA_V2)].to_numpy()).all()
 
     def test_v2_columns_finite_with_and_without_pins(self):
         hist = _twenty_condos_nearby()
@@ -388,8 +387,29 @@ class TestFeaturesV2:
         pinned = hist.head(3).drop(columns="appraisal_value")
         unpinned = pinned.assign(latitude=np.nan, longitude=np.nan)
         f = add_features(pd.concat([pinned, unpinned], ignore_index=True), ref)
-        assert np.isfinite(f[list(pdata.EXTRA_V2)].to_numpy()).all()
+        assert np.isfinite(f[list(EXTRA_V2)].to_numpy()).all()
         assert (f.loc[3:, "knn_iqr"] == 0.0).all()
+
+    def test_proj_area_ratio_is_log_of_area_over_project_median(self):
+        fit = _condo_history([(30.0, 4.5e6, 13.720, 100.56), (30.0, 4.5e6, 13.721, 100.56),
+                              (30.0, 4.5e6, 13.722, 100.56)])
+        fit["project_key"] = "projectalpha"
+        probe = _condo_history([(60.0, 9e6, 13.720, 100.56)]).drop(columns="appraisal_value")
+        probe["project_key"] = "projectalpha"
+        f = add_features(probe, build_reference(fit))
+        assert f["proj_area_ratio"].iloc[0] == pytest.approx(np.log(2.0), abs=1e-9)
+
+    def test_proj_area_ratio_zero_median_is_no_project_and_no_warning(self):
+        fit = _condo_history([(30.0, 4.5e6, 13.720, 100.56)])
+        fit["project_key"] = "projectalpha"
+        ref = build_reference(fit)
+        ref["proj_area"] = ref["proj_area"] * 0.0
+        probe = _condo_history([(60.0, 9e6, 13.720, 100.56)]).drop(columns="appraisal_value")
+        probe["project_key"] = "projectalpha"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            f = add_features(probe, ref)
+        assert f["proj_area_ratio"].iloc[0] == 0.0
 
     def test_proj_area_ratio_zero_without_project(self, sample):
         out, _ = clean(sample)
@@ -429,7 +449,7 @@ class TestFeaturesV2:
         del ref["proj_area"]
         probe = hist.head(1).drop(columns="appraisal_value")
         f = add_features(probe, ref)
-        assert np.isfinite(f[list(pdata.EXTRA_V2)].to_numpy()).all()
+        assert np.isfinite(f[list(EXTRA_V2)].to_numpy()).all()
         assert f["knn_sz_ppsqm"].iloc[0] == f["knn_ppsqm"].iloc[0]
         assert f["knn_sz_dist_m"].iloc[0] == f["knn_dist_m"].iloc[0]
         assert (f["proj_area_ratio"] == 0.0).all()

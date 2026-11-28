@@ -38,6 +38,7 @@ import pandas as pd
 from sklearn.neighbors import BallTree
 
 from estate import ESTATE_TYPES, IN_ESTATE, estate_flag, quality_flags
+from osm_features import osm_features
 
 DATA_DIR = Path(__file__).parent.parent / "Data"
 SOURCES = ("dotproperty", "ddproperty", "hipflat", "baania")
@@ -99,6 +100,9 @@ NUMERIC = [
 FEATURES = CATEGORICAL + NUMERIC
 # Computed by add_features but not yet served; configs opt in one by one.
 EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
+# OpenStreetMap distances from osm_features; add_features always computes them.
+OSM_FEATURES = ("rail_m", "rail_n1k", "mall_m", "hospital_m", "school_n1k",
+                "road_m", "cbd_m", "osm_from_pin")
 TARGET = "appraisal_value"
 
 # Appraisals below this are data-entry noise (the raw min is 0.01 THB).
@@ -431,6 +435,7 @@ def build_reference(hist: pd.DataFrame) -> dict:
     return {
         "proj": table(["collateral_type", "project_key"]),
         "proj_pins": _project_pins(h),
+        "sd_pins": _sd_pins(h),
         "geo": _geo_index(h),
         "global": float(h["lppsqm"].median()),
         "type": h.groupby("collateral_type")["lppsqm"].median(),
@@ -459,6 +464,32 @@ def _project_pins(h: pd.DataFrame) -> dict | None:
         return None
     return {"tree": BallTree(np.radians(pins.to_numpy(dtype=float)), metric="haversine"),
             "keys": pins.index.to_numpy()}
+
+
+def _sd_pins(h: pd.DataFrame) -> pd.DataFrame:
+    """Median map pin per sub-district (all property types), the centroid used for
+    OSM distances when a row has no pin. Indexed by SD_KEY[:3]."""
+    return (h.dropna(subset=["latitude", "longitude"])
+            .groupby(SD_KEY[:3])[["latitude", "longitude"]].median())
+
+
+def _osm_columns(out: pd.DataFrame, ref: dict) -> dict:
+    """OSM distances at the row's pin; with no pin, at its sub-district's centroid
+    from the fit rows; with neither (or an old reference), UNKNOWN."""
+    lat = out["latitude"].to_numpy(dtype=float)
+    lng = out["longitude"].to_numpy(dtype=float)
+    pinned = ~(np.isnan(lat) | np.isnan(lng))
+    from_pin = np.where(pinned, 1.0, UNKNOWN)
+    sd = ref.get("sd_pins")
+    if sd is not None and len(sd):
+        cen = sd.reindex(pd.MultiIndex.from_frame(out[SD_KEY[:3]]))
+        clat = cen["latitude"].to_numpy(dtype=float)
+        clng = cen["longitude"].to_numpy(dtype=float)
+        fill = ~pinned & ~np.isnan(clat) & ~np.isnan(clng)
+        lat = np.where(fill, clat, lat)
+        lng = np.where(fill, clng, lng)
+        from_pin = np.where(fill, 0.0, from_pin)
+    return osm_features(lat, lng, from_pin=from_pin)
 
 
 def snap_to_project(df: pd.DataFrame, ref: dict, max_m: float = PROJECT_SNAP_M) -> pd.Series:
@@ -665,6 +696,7 @@ def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     out["proj_n"] = np.nan_to_num(proj_n)
     out = out.assign(**_geo_features(out, ref, sd))
     out["proj_area_ratio"] = _proj_area_ratio(out, ref)
+    out = out.assign(**_osm_columns(out, ref))
     # A house that names (or snaps to) a project is in that estate.
     in_project = out["project_key"].notna() & out["collateral_type"].isin(ESTATE_TYPES)
     out["estate"] = out["estate"].astype(float).where(~(out["estate"].isna() & in_project), IN_ESTATE)
@@ -680,6 +712,8 @@ def _proj_area_ratio(out: pd.DataFrame, ref: dict) -> np.ndarray:
         return np.zeros(len(out))
     idx = pd.MultiIndex.from_frame(out[["collateral_type", "project_key"]])
     med = table.reindex(idx).to_numpy(dtype=float)
+    # A median of zero or less has no log; treat it as no project on record.
+    med = np.where(med > 0, med, np.nan)
     ratio = out["log_area"].to_numpy(dtype=float) - np.log(med)
     return np.nan_to_num(ratio, nan=0.0)
 
