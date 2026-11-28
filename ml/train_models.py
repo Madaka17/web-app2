@@ -16,6 +16,7 @@ baht.
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -34,6 +35,14 @@ from prepare_data import (
     build_training_frame, clean, load_raw, log_ppsqm, split, to_price,
 )
 from estate import ESTATE_TYPES, estate_premium
+from progress import Progress, model_callbacks
+
+STEPS = [
+    "load + clean", "build fit frame", "build val/test views", "train CatBoost",
+    "train LightGBM", "train XGBoost", "pick weights", "score test",
+    "refit serve: build frame", "refit serve: train CatBoost",
+    "refit serve: train LightGBM", "refit serve: train XGBoost", "write bundle",
+]
 
 OUT = Path(__file__).parent / "models"
 OUT.mkdir(exist_ok=True)
@@ -89,17 +98,28 @@ def build_models() -> dict:
 
 
 def fit_all(models: dict, X_raw: pd.DataFrame, X_cat: pd.DataFrame,
-            y: np.ndarray) -> dict:
+            y: np.ndarray, progress: Progress | None = None, prefix: str = "") -> dict:
     timings = {}
     for name, model in models.items():
+        if progress is not None:
+            progress.start(f"{prefix}train {name}")
         t = time.time()
+        params = model.get_params()
+        total = params.get("iterations") or params.get("n_estimators") or 1
+        kw = model_callbacks(progress, name, total)
         if name == "CatBoost":
-            model.fit(X_raw, y)
+            model.fit(X_raw, y, **kw)
         elif name == "LightGBM":
-            model.fit(X_cat, y, categorical_feature=CATEGORICAL)
+            model.fit(X_cat, y, categorical_feature=CATEGORICAL, **kw)
         else:
+            if kw:
+                model.set_params(**kw)
             model.fit(X_cat, y)
+            if kw:
+                model.set_params(callbacks=None)
         timings[name] = time.time() - t
+        if progress is not None:
+            progress.done()
         print(f"{name} trained in {timings[name]:.1f}s", flush=True)
     return timings
 
@@ -190,18 +210,28 @@ PRIMARY_VIEW = "click"
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
+    progress = Progress(STEPS)
+
+    progress.start("load + clean")
     df, report = clean(load_raw())
     train_all, test = split(df)
+    progress.done()
 
     # Comparables for a fit row come from the years before it; for validation
     # and test they come from every year the model was allowed to see. That is
     # what serving does, so it is what the score has to be measured under.
+    progress.start("build fit frame")
     fit_rows = train_all[train_all.fold == "fit"]
     fit_frame = build_training_frame(fit_rows)
     fit_ref = build_reference(fit_rows)
+    progress.done()
+
+    progress.start("build val/test views")
     val_frame = app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW]
     test_views = app_views(test, fit_ref)
     test_frame = test_views[PRIMARY_VIEW]
+    progress.done()
 
     print(f"fit {len(fit_frame):,} | val {len(val_frame):,} | test {len(test_frame):,}")
     print(f"exact comparable present: fit {(fit_frame.comp_n > 0).mean():.1%}  "
@@ -219,9 +249,10 @@ def main() -> None:
     X_test_cat = as_categorical(X_test_raw, categories)
 
     models = build_models()
-    timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit)
+    timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress)
 
     # --- ensemble weights, chosen on validation only -----------------------
+    progress.start("pick weights")
     val_area = val_frame["area_sqm"].to_numpy(dtype=float)
     val_pred = predict_prices(models, X_val_raw, X_val_cat, val_area)
     y_val = val_frame[TARGET].to_numpy(dtype=float)
@@ -255,8 +286,10 @@ def main() -> None:
     print(f"  val R2 unconstrained {unconstrained_r2:.4f}  "
           f"(weights {tuple(round(float(w), 2) for w in unconstrained)})")
     print(f"  cost of keeping all three: {unconstrained_r2 - best_r2:+.4f}")
+    progress.done()
 
     # --- final scoring on the untouched test years -------------------------
+    progress.start("score test")
     y_test = test_frame[TARGET].to_numpy(dtype=float)
     test_area = test_frame["area_sqm"].to_numpy(dtype=float)
     test_pred = predict_prices(models, X_test_raw, X_test_cat, test_area)
@@ -289,17 +322,22 @@ def main() -> None:
         print(f"{n:<12}{m['MAPE']:>8.2f}%{m['MdAPE']:>8.2f}%{m['R2']:>9.4f}"
               f"{m['MAE']:>14,.0f}{m['Within_10Pct']:>8.1f}%{m['Within_20Pct']:>8.1f}%")
     print("=" * 78)
+    progress.done()
 
     # --- refit on every training year for the artifact we actually serve ---
     print("\nrefitting on fit + validation rows for serving...", flush=True)
+    progress.start("refit serve: build frame")
     serve_frame = build_training_frame(train_all)
     serve_ref = build_reference(train_all)
     y_all = log_ppsqm(serve_frame)
     X_all_raw = serve_frame[FEATURES]
     X_all_cat = as_categorical(X_all_raw, categories)
+    progress.done()
     serve_models = build_models()
-    fit_all(serve_models, X_all_raw, X_all_cat, y_all)
+    fit_all(serve_models, X_all_raw, X_all_cat, y_all, progress=progress,
+            prefix="refit serve: ")
 
+    progress.start("write bundle")
     importance = dict(zip(FEATURES, serve_models["CatBoost"].get_feature_importance()))
     total = sum(importance.values()) or 1.0
     importance = {k: round(v / total, 4) for k, v in sorted(
@@ -357,6 +395,7 @@ def main() -> None:
     print("\nfeature importance (CatBoost):")
     for k, v in importance.items():
         print(f"  {k:20s} {v:6.1%}")
+    progress.done()
 
 
 if __name__ == "__main__":
