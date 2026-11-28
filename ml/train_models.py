@@ -15,9 +15,11 @@ baht.
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import time
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import joblib
@@ -30,16 +32,18 @@ from xgboost import XGBRegressor
 from sklearn.neighbors import BallTree
 
 from prepare_data import (
-    CATEGORICAL, FEATURES, FOLD_FRACTIONS, FOLD_SEED, TARGET, TEST_YEARS, UNKNOWN,
+    CATEGORICAL, FOLD_FRACTIONS, FOLD_SEED, TARGET, TEST_YEARS, UNKNOWN,
     add_features, build_reference, form_view,
-    build_training_frame, clean, load_raw, log_ppsqm, split, to_price,
+    build_training_frame, log_ppsqm, to_price,
 )
 from estate import ESTATE_TYPES, estate_premium
 from progress import Progress, model_callbacks
+from stacking import blend_prices, fit_stacker
 
 STEPS = [
-    "load + clean", "build fit frame", "build val/test views", "train CatBoost",
-    "train LightGBM", "train XGBoost", "pick weights", "score test",
+    "load + clean", "noise filter", "build fit frame", "build val views",
+    "train CatBoost", "train LightGBM", "train XGBoost",
+    "pick weights", "fit stacker", "build test views", "score test",
     "refit serve: build frame", "refit serve: train CatBoost",
     "refit serve: train LightGBM", "refit serve: train XGBoost", "write bundle",
 ]
@@ -174,7 +178,7 @@ def map_points(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def estate_view_scores(models: dict, weights: dict, rows: pd.DataFrame, ref: dict,
-                       categories: dict) -> dict:
+                       categories: dict, features: list[str], stacker: dict | None = None) -> dict:
     """Houses whose listing says in or out of an estate, priced from a map
     click with and without the user telling the form which it is."""
     known = rows[rows["collateral_type"].isin(ESTATE_TYPES) & rows["estate"].notna()
@@ -183,9 +187,10 @@ def estate_view_scores(models: dict, weights: dict, rows: pd.DataFrame, ref: dic
     for name, frame in [("click", form_view(known)),
                         ("click_estate", form_view(known).assign(estate=known["estate"]))]:
         f = add_features(frame, ref)
-        x = f[FEATURES]
-        p = predict_prices(models, x, as_categorical(x, categories), f["area_sqm"].to_numpy(dtype=float))
-        ens = sum(weights[n] * v for n, v in p.items())
+        x = f[features]
+        area = f["area_sqm"].to_numpy(dtype=float)
+        p = predict_prices(models, x, as_categorical(x, categories), area)
+        ens = blend_prices(p, area, f["collateral_type"].to_numpy(), weights, stacker)
         scores[name] = {"rows": len(f), **metrics(f[TARGET].to_numpy(dtype=float), ens)}
     return scores
 
@@ -209,107 +214,93 @@ def app_views(rows: pd.DataFrame, ref: dict) -> dict[str, pd.DataFrame]:
 PRIMARY_VIEW = "click"
 
 
-def main() -> None:
+def main(config_name: str | None = None, quick: bool = False,
+         out_dir: Path | None = None) -> None:
+    """Train one config, score the held-out test years once, then refit on every
+    training year and write the bundle the API serves.
+
+    config_name defaults to evaluate.BEST. evaluate imports this module, so it is
+    imported here, not at the top of the file.
+    """
+    import evaluate
+    from evaluate import noise_drop
+
     sys.stdout.reconfigure(encoding="utf-8")
+    config = evaluate.CONFIGS[config_name or evaluate.BEST]
+    if quick:
+        config = replace(config, quick=True)
+    out = Path(out_dir) if out_dir is not None else OUT
+    out.mkdir(parents=True, exist_ok=True)
     progress = Progress(STEPS)
 
-    progress.start("load + clean")
-    df, report = clean(load_raw())
-    train_all, test = split(df)
+    # --- fit-only models, exactly as evaluate.run builds them ---------------
+    df, report, train_all, test = evaluate.load_split(progress)
+    prep = evaluate.prepare(config, progress, train_all=train_all)
+    features, categories = prep["features"], prep["categories"]
+    fit_frame, fit_ref = prep["fit_frame"], build_reference(prep["fit_rows"])
+    val_frame = prep["val_views"][PRIMARY_VIEW]
+    print(f"config {config.name}{' (quick)' if config.quick else ''}: {len(features)} features")
+    print(f"fit {len(fit_frame):,} | val {len(val_frame):,}")
+
+    y_fit = log_ppsqm(fit_frame)
+    X_fit_raw = fit_frame[features]
+    models = evaluate.make_models(config.quick, config.params)
+    timings = fit_all(models, X_fit_raw, as_categorical(X_fit_raw, categories), y_fit,
+                      progress=progress)
+
+    # --- blend weights (and stacker) from validation click rows only --------
+    progress.start("pick weights")
+    val_area = val_frame["area_sqm"].to_numpy(dtype=float)
+    val_types = val_frame["collateral_type"].to_numpy()
+    y_val = val_frame[TARGET].to_numpy(dtype=float)
+    X_val_raw = val_frame[features]
+    val_pred = predict_prices(models, X_val_raw, as_categorical(X_val_raw, categories), val_area)
+    weights = evaluate.pick_weights(val_pred, y_val)
+    print(f"\nensemble weights (from validation, min 10% each): {weights}")
+    print(f"  val R2 weighted blend {metrics(y_val, blend_prices(val_pred, val_area, val_types, weights))['R2']:.4f}")
     progress.done()
 
-    # Comparables for a fit row come from the years before it; for validation
-    # and test they come from every year the model was allowed to see. That is
-    # what serving does, so it is what the score has to be measured under.
-    progress.start("build fit frame")
-    fit_rows = train_all[train_all.fold == "fit"]
-    fit_frame = build_training_frame(fit_rows)
-    fit_ref = build_reference(fit_rows)
-    progress.done()
+    stacker = None
+    if config.stacking:
+        progress.start("fit stacker")
+        val_log = {n: np.log(p / val_area) for n, p in val_pred.items()}
+        stacker = fit_stacker(val_log, log_ppsqm(val_frame), val_types)
+        print(f"stacker fit on {len(val_frame):,} validation click rows "
+              f"({len(stacker['by_type'])} types with their own weights)")
+        progress.done()
 
-    progress.start("build val/test views")
-    val_frame = app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW]
+    # --- test views: the single test opening --------------------------------
+    progress.start("build test views")
     test_views = app_views(test, fit_ref)
     test_frame = test_views[PRIMARY_VIEW]
     progress.done()
-
-    print(f"fit {len(fit_frame):,} | val {len(val_frame):,} | test {len(test_frame):,}")
+    print(f"test {len(test_frame):,}")
     print(f"exact comparable present: fit {(fit_frame.comp_n > 0).mean():.1%}  "
           f"val {(val_frame.comp_n > 0).mean():.1%}  "
           f"test {(test_frame.comp_n > 0).mean():.1%}\n")
 
-    categories = {c: sorted(train_all[c].unique()) for c in CATEGORICAL}
-    y_fit = log_ppsqm(fit_frame)
+    def served_blend(frame):
+        x = frame[features]
+        area = frame["area_sqm"].to_numpy(dtype=float)
+        per = predict_prices(models, x, as_categorical(x, categories), area)
+        return per, blend_prices(per, area, frame["collateral_type"].to_numpy(), weights, stacker)
 
-    X_fit_raw = fit_frame[FEATURES]
-    X_val_raw = val_frame[FEATURES]
-    X_test_raw = test_frame[FEATURES]
-    X_fit_cat = as_categorical(X_fit_raw, categories)
-    X_val_cat = as_categorical(X_val_raw, categories)
-    X_test_cat = as_categorical(X_test_raw, categories)
-
-    models = build_models()
-    timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress)
-
-    # --- ensemble weights, chosen on validation only -----------------------
-    progress.start("pick weights")
-    val_area = val_frame["area_sqm"].to_numpy(dtype=float)
-    val_pred = predict_prices(models, X_val_raw, X_val_cat, val_area)
-    y_val = val_frame[TARGET].to_numpy(dtype=float)
-
-    # Every model must carry at least MIN_WEIGHT. Left unconstrained the search
-    # zeroes members out entirely; a three-model ensemble where one model is
-    # switched off is not a three-model ensemble, and the accuracy it buys is
-    # within noise (printed below as the cost).
-    MIN_WEIGHT = 0.10
-    best, best_r2 = None, -np.inf
-    unconstrained, unconstrained_r2 = None, -np.inf
-    grid = np.arange(0, 1.01, 0.05)
-    for wc in grid:
-        for wl in grid:
-            wx = 1 - wc - wl
-            if wx < -1e-9:
-                continue
-            wx = max(wx, 0.0)
-            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
-            # R2 on baht is the accuracy target this project is held to.
-            r2 = metrics(y_val, blend)["R2"]
-            if r2 > unconstrained_r2:
-                unconstrained_r2, unconstrained = r2, (wc, wl, wx)
-            if min(wc, wl, wx) < MIN_WEIGHT - 1e-9:
-                continue
-            if r2 > best_r2:
-                best_r2, best = r2, (float(round(wc, 2)), float(round(wl, 2)), float(round(wx, 2)))
-    weights = {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}
-    print(f"\nensemble weights (from validation, min {MIN_WEIGHT:.0%} each): {weights}")
-    print(f"  val R2 constrained   {best_r2:.4f}")
-    print(f"  val R2 unconstrained {unconstrained_r2:.4f}  "
-          f"(weights {tuple(round(float(w), 2) for w in unconstrained)})")
-    print(f"  cost of keeping all three: {unconstrained_r2 - best_r2:+.4f}")
-    progress.done()
-
-    # --- final scoring on the untouched test years -------------------------
     progress.start("score test")
     y_test = test_frame[TARGET].to_numpy(dtype=float)
-    test_area = test_frame["area_sqm"].to_numpy(dtype=float)
-    test_pred = predict_prices(models, X_test_raw, X_test_cat, test_area)
-    ens_test = sum(weights[n] * p for n, p in test_pred.items())
-
+    test_pred, ens_test = served_blend(test_frame)
     results = {n: {"test": metrics(y_test, p), "weight": weights[n],
                    "train_seconds": round(timings[n], 1)} for n, p in test_pred.items()}
     results["Ensemble"] = {"test": metrics(y_test, ens_test), "weight": 1.0}
 
     view_scores = {}
     for vname, vf in test_views.items():
-        vx = vf[FEATURES]
-        vp = predict_prices(models, vx, as_categorical(vx, categories), vf["area_sqm"].to_numpy(dtype=float))
-        ens = sum(weights[n] * p for n, p in vp.items())
+        _, ens = served_blend(vf)
         view_scores[vname] = {"rows": len(vf), **metrics(vf[TARGET].to_numpy(dtype=float), ens)}
     print(f"\ntest R2 by input view (ensemble; headline = {PRIMARY_VIEW}):")
     for vname, m in view_scores.items():
         print(f"  {vname:<9} n={m['rows']:>6,}  R2 {m['R2']:.4f}  MdAPE {m['MdAPE']:.2f}%  ±20% {m['Within_20Pct']:.1f}%")
 
-    estate_scores = estate_view_scores(models, weights, test, fit_ref, categories)
+    estate_scores = estate_view_scores(models, weights, test, fit_ref, categories, features, stacker)
     print("\nhouses with a stated estate status, map click without / with it:")
     for vname, m in estate_scores.items():
         print(f"  {vname:<13} n={m['rows']:>6,}  R2 {m['R2']:.4f}  MdAPE {m['MdAPE']:.2f}%  ±20% {m['Within_20Pct']:.1f}%")
@@ -327,18 +318,19 @@ def main() -> None:
     # --- refit on every training year for the artifact we actually serve ---
     print("\nrefitting on fit + validation rows for serving...", flush=True)
     progress.start("refit serve: build frame")
-    serve_frame = build_training_frame(train_all)
-    serve_ref = build_reference(train_all)
+    serve_rows = train_all[~noise_drop(train_all, config)]
+    serve_frame = build_training_frame(serve_rows)
+    serve_ref = build_reference(serve_rows)
     y_all = log_ppsqm(serve_frame)
-    X_all_raw = serve_frame[FEATURES]
+    X_all_raw = serve_frame[features]
     X_all_cat = as_categorical(X_all_raw, categories)
     progress.done()
-    serve_models = build_models()
+    serve_models = evaluate.make_models(config.quick, config.params)
     fit_all(serve_models, X_all_raw, X_all_cat, y_all, progress=progress,
             prefix="refit serve: ")
 
     progress.start("write bundle")
-    importance = dict(zip(FEATURES, serve_models["CatBoost"].get_feature_importance()))
+    importance = dict(zip(features, serve_models["CatBoost"].get_feature_importance()))
     total = sum(importance.values()) or 1.0
     importance = {k: round(v / total, 4) for k, v in sorted(
         importance.items(), key=lambda kv: -kv[1])}
@@ -364,14 +356,17 @@ def main() -> None:
         # Display name per project key, for telling the user which building a click snapped to.
         "project_names": project_names,
         "weights": weights,
-        "features": FEATURES,
+        "stacker": stacker,
+        "features": features,
+        "config": asdict(config),
         "categorical": CATEGORICAL,
         "categories": categories,
         "reference": serve_ref,
         "log_target": "log_ppsqm",
-    }, OUT / "ensemble.joblib", compress=3)
+    }, out / "ensemble.joblib", compress=3)
 
-    (OUT / "metrics.json").write_text(json.dumps({
+    (out / "metrics.json").write_text(json.dumps({
+        "config": asdict(config),
         "protocol": {
             "fit_years": sorted(int(y) for y in fit_frame.year.unique()),
             "validation": f"{FOLD_FRACTIONS['val']:.0%} of {TEST_YEARS} rows, seed {FOLD_SEED}",
@@ -385,13 +380,13 @@ def main() -> None:
         "estate_premium": premium,
         "primary_view": PRIMARY_VIEW,
         "cleaning": report,
-        "features": FEATURES,
+        "features": features,
         "feature_importance": importance,
         "results": results,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    print(f"\nsaved {OUT/'ensemble.joblib'}")
-    print(f"saved {OUT/'metrics.json'}")
+    print(f"\nsaved {out/'ensemble.joblib'}")
+    print(f"saved {out/'metrics.json'}")
     print("\nfeature importance (CatBoost):")
     for k, v in importance.items():
         print(f"  {k:20s} {v:6.1%}")
@@ -399,4 +394,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Train the served ensemble.")
+    parser.add_argument("config", nargs="?", default=None,
+                        help="config name from evaluate.CONFIGS (default: evaluate.BEST)")
+    parser.add_argument("--quick", action="store_true", help="200 trees per model (smoke test only)")
+    parser.add_argument("--out", metavar="DIR", help="write ensemble.joblib and metrics.json here (default models/)")
+    args = parser.parse_args()
+    main(args.config, quick=args.quick, out_dir=Path(args.out) if args.out else None)

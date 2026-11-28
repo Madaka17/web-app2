@@ -60,3 +60,46 @@ def test_degenerate_weights_fall_back_to_equal():
     stacker = fit_stacker(pred, y, np.array(["condo"] * n))
     for w in stacker["global"].values():
         assert w == pytest.approx(1 / 3)
+
+
+def test_blend_weights_only_matches_the_old_sum():
+    from stacking import blend_prices
+    rng = np.random.default_rng(4)
+    area = rng.uniform(30, 200, 50)
+    per = {m: rng.uniform(1e6, 9e6, 50) for m in MODELS}
+    weights = {"CatBoost": 0.5, "LightGBM": 0.3, "XGBoost": 0.2}
+    types = np.array(["condo"] * 50)
+    out = blend_prices(per, area, types, weights, None)
+    expected = sum(weights[m] * per[m] for m in MODELS)
+    np.testing.assert_allclose(out, expected)
+
+
+def test_blend_stacker_picks_each_rows_type_weights():
+    from stacking import blend_prices
+    area = np.array([50.0, 50.0])
+    types = np.array(["condo", "house"])
+    per = {"CatBoost": np.array([5e6, 6e6]),
+           "LightGBM": np.array([7e6, 8e6]),
+           "XGBoost": np.array([9e6, 1e7])}
+    stacker = {
+        "global": {"CatBoost": 1 / 3, "LightGBM": 1 / 3, "XGBoost": 1 / 3},
+        "by_type": {
+            "condo": {"CatBoost": 1.0, "LightGBM": 0.0, "XGBoost": 0.0},
+            "house": {"CatBoost": 0.0, "LightGBM": 0.0, "XGBoost": 1.0},
+        },
+    }
+    out = blend_prices(per, area, types, weights={"CatBoost": 0.1, "LightGBM": 0.1, "XGBoost": 0.8},
+                       stacker=stacker)
+    np.testing.assert_allclose(out, [5e6, 1e7], rtol=1e-9)
+
+
+def test_blend_stacker_unknown_type_uses_global():
+    from stacking import blend_prices
+    area = np.array([50.0])
+    per = {"CatBoost": np.array([4e6]), "LightGBM": np.array([6e6]), "XGBoost": np.array([8e6])}
+    stacker = {"global": {"CatBoost": 0.5, "LightGBM": 0.5, "XGBoost": 0.0},
+               "by_type": {}}
+    out = blend_prices(per, area, np.array(["never_seen"]), weights={"CatBoost": 1.0, "LightGBM": 0.0, "XGBoost": 0.0},
+                       stacker=stacker)
+    # geometric mean in log-ppsqm space, not the baht-space weights
+    np.testing.assert_allclose(out, [np.sqrt(4e6 * 6e6)], rtol=1e-9)

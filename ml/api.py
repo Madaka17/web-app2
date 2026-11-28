@@ -31,7 +31,8 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 
 from estate import ESTATE_TYPES, IN_ESTATE, OUT_ESTATE
-from prepare_data import CATEGORICAL, EARTH_M, FEATURES, GEO_RADII_M, _squash, add_features, to_price
+from prepare_data import CATEGORICAL, EARTH_M, GEO_RADII_M, _squash, add_features, to_price
+from stacking import blend_prices
 
 HERE = Path(__file__).parent
 BUNDLE = joblib.load(HERE / "models/ensemble.joblib")
@@ -163,7 +164,7 @@ def _predict_each(featured: pd.DataFrame) -> dict[str, float]:
     """Comparables are looked up from the reference tables in the bundle, the
     same tables and the same code path the models were fitted under."""
     area = featured["area_sqm"].to_numpy(dtype=float)
-    X_raw = featured[FEATURES]
+    X_raw = featured[BUNDLE["features"]]
     X_cat = X_raw.copy()
     for c in CATEGORICAL:
         X_cat[c] = pd.Categorical(X_cat[c], categories=BUNDLE["categories"][c])
@@ -344,7 +345,10 @@ def predict():
     featured = add_features(frame, BUNDLE["reference"])
     per_model = _predict_each(featured)
     weights = {k: float(v) for k, v in BUNDLE["weights"].items()}
-    price = sum(weights[n] * p for n, p in per_model.items())
+    price = float(blend_prices(
+        {n: np.array([p]) for n, p in per_model.items()},
+        featured["area_sqm"].to_numpy(dtype=float), featured["collateral_type"].to_numpy(),
+        weights, BUNDLE.get("stacker"))[0])
 
     # Outside a หมู่บ้านจัดสรร. The models barely use the flag (0.2% importance):
     # a house's comparables are mostly estate listings, so the prediction sits

@@ -122,15 +122,32 @@ def _silent() -> Progress:
     return Progress(STEPS, stream=io.StringIO())
 
 
-def prepare(config: Config, progress: Progress | None = None) -> dict:
-    """Clean, split, drop noisy fit rows, and build the fit frame and val views.
-    Only train and val rows leave this function; test rows are discarded."""
+def load_split(progress: Progress) -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataFrame]:
+    """Load and clean the raw listings: (df, cleaning report, train_all, test)."""
+    progress.start("load + clean")
+    df, report = clean(load_raw())
+    train_all, test = split(df)
+    progress.done()
+    return df, report, train_all, test
+
+
+def noise_drop(rows: pd.DataFrame, config: Config) -> np.ndarray:
+    """True for each row the config's noise filter drops; all False when it has none."""
+    if config.noise_max_gap is None:
+        return np.zeros(len(rows), dtype=bool)
+    from label_noise import noise_mask
+    return np.asarray(noise_mask(rows, config.noise_max_gap), dtype=bool)
+
+
+def prepare(config: Config, progress: Progress | None = None,
+            train_all: pd.DataFrame | None = None) -> dict:
+    """Split, drop noisy fit rows, and build the fit frame and val views.
+    Only train and val rows leave this function; test rows are discarded.
+    Pass `train_all` to reuse a split that is already loaded."""
     progress = progress or _silent()
 
-    progress.start("load + clean")
-    df, _ = clean(load_raw())
-    train_all, _ = split(df)
-    progress.done()
+    if train_all is None:
+        _, _, train_all, _ = load_split(progress)
 
     fit_rows = train_all[train_all.fold == "fit"]
     val_rows = train_all[train_all.fold == "val"]
@@ -138,8 +155,7 @@ def prepare(config: Config, progress: Progress | None = None) -> dict:
     progress.start("noise filter")
     noise_dropped: dict[str, int] = {}
     if config.noise_max_gap is not None:
-        from label_noise import noise_mask
-        drop = np.asarray(noise_mask(fit_rows, config.noise_max_gap), dtype=bool)
+        drop = noise_drop(fit_rows, config)
         noise_dropped, note = _noise_summary(fit_rows, drop)
         fit_rows = fit_rows[~drop]
         progress.done(note)

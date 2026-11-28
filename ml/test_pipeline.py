@@ -14,6 +14,7 @@ from prepare_data import (
     CATEGORICAL, EXTRA_V2, FEATURES, MAX_VALUE, MIN_VALUE, TARGET, TEST_YEARS,
     add_features, build_reference, build_training_frame, clean, split, to_price,
 )
+from stacking import blend_prices
 
 HERE = Path(__file__).parent
 
@@ -22,12 +23,21 @@ def _ensemble_members(bundle: dict, frame: pd.DataFrame) -> dict[str, float]:
     """Run one row through the served bundle, the way api.py does."""
     featured = add_features(frame, bundle["reference"])
     area = featured["area_sqm"].to_numpy(dtype=float)
-    X_raw = featured[FEATURES]
+    X_raw = featured[bundle["features"]]
     X_cat = X_raw.copy()
     for c in CATEGORICAL:
         X_cat[c] = pd.Categorical(X_cat[c], categories=bundle["categories"][c])
     return {n: float(to_price(m.predict(X_raw if n == "CatBoost" else X_cat), area)[0])
             for n, m in bundle["models"].items()}
+
+
+def _served_price(bundle: dict, frame: pd.DataFrame) -> float:
+    """The served blend (weights or stacker, as api.py picks) for one row."""
+    featured = add_features(frame, bundle["reference"])
+    per = {n: np.array([p]) for n, p in _ensemble_members(bundle, frame).items()}
+    return float(blend_prices(per, featured["area_sqm"].to_numpy(dtype=float),
+                              featured["collateral_type"].to_numpy(),
+                              bundle["weights"], bundle.get("stacker"))[0])
 
 
 @pytest.fixture(scope="module")
@@ -213,7 +223,7 @@ class TestServedBundle:
         }])
         preds = _ensemble_members(bundle, frame)
         assert all(p > 0 for p in preds.values())
-        blend = sum(bundle["weights"][n] * p for n, p in preds.items())
+        blend = _served_price(bundle, frame)
         assert 1e6 < blend < 1e8
 
     def test_price_rises_with_area(self, bundle):
@@ -223,8 +233,7 @@ class TestServedBundle:
                 "province": "กรุงเทพมหานคร", "district": "คลองเตย", "sub_district": "คลองเตย",
                 "area_sqm": area, "n_units": 1, "year": 2569,
             }])
-            preds = _ensemble_members(bundle, frame)
-            return sum(bundle["weights"][n] * p for n, p in preds.items())
+            return _served_price(bundle, frame)
         assert price(120) > price(40)
 
     def test_depreciation_starts_at_one_for_a_new_building(self, bundle):
@@ -269,6 +278,32 @@ class TestApi:
             "bedrooms": 1, "buildingAge": 5})
         assert r.status_code == 200
         assert r.get_json()["predictedPrice"] > 0
+
+    def test_api_uses_bundle_features(self, client, monkeypatch):
+        # The column list must come from the bundle, not from whatever prepare_data
+        # currently exports: a bogus name planted where api used to read FEATURES
+        # must not reach the models.
+        import api
+        monkeypatch.setattr(api, "FEATURES", [*api.BUNDLE["features"], "bogus_column"], raising=False)
+        monkeypatch.setattr("prepare_data.FEATURES", [*api.BUNDLE["features"], "bogus_column"])
+        r = client.post("/api/predict", json={
+            "lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo"})
+        assert r.status_code == 200
+
+    def test_predict_dropdown_no_pin_ok(self, client):
+        subdistrict = next(iter(json.loads((HERE / "models/location_map.json").read_text(encoding="utf-8"))))
+        r = client.post("/api/predict", json={
+            "subdistrictId": subdistrict, "area": 40, "propertyType": "condo"})
+        assert r.status_code == 200
+        price = r.get_json()["predictedPrice"]
+        assert np.isfinite(price) and price > 0
+
+    def test_predict_far_pin_ok(self, client):
+        # bbox corner of Thailand's served area
+        r = client.post("/api/predict", json={
+            "lat": 13.3, "lng": 99.8, "area": 40, "propertyType": "condo"})
+        assert r.status_code == 200
+        assert np.isfinite(r.get_json()["predictedPrice"])
 
     def test_village_search_finds_an_estate_by_name(self, client):
         body = client.get("/api/projects?q=พฤกษา").get_json()

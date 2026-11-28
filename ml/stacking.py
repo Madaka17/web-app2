@@ -51,3 +51,18 @@ def apply_stacker(stacker: dict, pred_log: dict, types: np.ndarray) -> np.ndarra
         w = stacker["by_type"].get(str(t), stacker["global"])
         out[mask] = matrix[mask] @ np.array([w[m] for m in MODELS])
     return out
+
+
+def blend_prices(per_model: dict, area: np.ndarray, types: np.ndarray,
+                 weights: dict, stacker: dict | None = None) -> np.ndarray:
+    """The served ensemble's price in baht, from each base model's price in baht.
+
+    With a stacker, the per-type log-ppsqm blend is applied and converted back to
+    baht; without one, the global baht-space weights are used. The one blend shared
+    by train_models, evaluate-style scoring, calibrate and the API.
+    """
+    if stacker is None:
+        return sum(weights[n] * np.asarray(per_model[n], dtype=float) for n in per_model)
+    area = np.asarray(area, dtype=float)
+    pred_log = {m: np.log(np.asarray(per_model[m], dtype=float) / area) for m in MODELS}
+    return np.exp(apply_stacker(stacker, pred_log, types)) * area

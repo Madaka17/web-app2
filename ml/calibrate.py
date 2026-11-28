@@ -19,7 +19,8 @@ from pathlib import Path
 import joblib
 import numpy as np
 
-from prepare_data import FEATURES, TARGET, clean, load_raw, split, to_price
+from prepare_data import TARGET, clean, load_raw, split, to_price
+from stacking import blend_prices
 from train_models import app_views, as_categorical
 
 BUNDLE = Path("models/ensemble.joblib")
@@ -38,12 +39,14 @@ def _summary(ratio: np.ndarray, ape: np.ndarray) -> dict:
 
 def calibrate_view(bundle: dict, featured) -> dict:
     area = featured["area_sqm"].to_numpy(dtype=float)
-    X_raw = featured[FEATURES]
+    X_raw = featured[bundle["features"]]
     X_cat = as_categorical(X_raw, bundle["categories"])
-    pred = sum(
-        bundle["weights"][n] * to_price(m.predict(X_raw if n == "CatBoost" else X_cat), area)
+    per = {
+        n: to_price(m.predict(X_raw if n == "CatBoost" else X_cat), area)
         for n, m in bundle["models"].items()
-    )
+    }
+    pred = blend_prices(per, area, featured["collateral_type"].to_numpy(),
+                        bundle["weights"], bundle.get("stacker"))
     actual = featured[TARGET].to_numpy(dtype=float)
     ratio = actual / np.clip(pred, 1, None)
     ape = np.abs(pred - actual) / actual * 100
