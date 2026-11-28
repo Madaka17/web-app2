@@ -24,9 +24,10 @@ import numpy as np
 
 from prepare_data import (
     CATEGORICAL, EXTRA_V2, FEATURES, OSM_FEATURES, TARGET, build_reference, build_training_frame,
-    clean, load_raw, log_ppsqm, split,
+    clean, load_raw, log_ppsqm, split, to_price,
 )
 from progress import Progress
+from stacking import apply_stacker, fit_stacker
 from train_models import (
     OUT, app_views, as_categorical, build_models, fit_all, metrics, predict_prices,
 )
@@ -79,6 +80,7 @@ def tuned_params_from(path: Path) -> dict | None:
 _tuned = tuned_params_from(OUT / "tuned_params.json")
 if _tuned is not None:
     CONFIGS["tuned"] = replace(CONFIGS[BEST], name="tuned", params=_tuned)
+CONFIGS["stacked"] = replace(CONFIGS[BEST], name="stacked", stacking=True)
 
 
 def pick_weights(val_pred: dict, y_val: np.ndarray, min_weight: float = 0.10) -> dict:
@@ -123,8 +125,6 @@ def _silent() -> Progress:
 def prepare(config: Config, progress: Progress | None = None) -> dict:
     """Clean, split, drop noisy fit rows, and build the fit frame and val views.
     Only train and val rows leave this function; test rows are discarded."""
-    if config.stacking:
-        raise NotImplementedError("stacking arrives in a later task")
     progress = progress or _silent()
 
     progress.start("load + clean")
@@ -180,6 +180,27 @@ def _noise_summary(fit_rows, drop: np.ndarray) -> tuple[dict[str, int], str]:
     return counts, note
 
 
+def _log_preds(models: dict, frame, features: list[str], categories: dict) -> dict:
+    """Each base model's log-ppsqm prediction for the rows of `frame`."""
+    x = frame[features]
+    area = frame["area_sqm"].to_numpy(dtype=float)
+    pred = predict_prices(models, x, as_categorical(x, categories), area)
+    return {n: np.log(p / area) for n, p in pred.items()}
+
+
+def _cross_fit(pred_log: dict, y_log: np.ndarray, types: np.ndarray,
+               seed: int = 11) -> np.ndarray:
+    """2-fold out-of-fold stacked log-ppsqm: each half is predicted by a stacker fit on the other."""
+    n = len(y_log)
+    fold = np.random.default_rng(seed).integers(0, 2, size=n)
+    out = np.empty(n, dtype=float)
+    for k in (0, 1):
+        train, test = fold != k, fold == k
+        stacker = fit_stacker({m: v[train] for m, v in pred_log.items()}, y_log[train], types[train])
+        out[test] = apply_stacker(stacker, {m: v[test] for m, v in pred_log.items()}, types[test])
+    return out
+
+
 def run(config: Config, progress: Progress | None = None) -> dict:
     progress = progress or _silent()
     started = time.monotonic()
@@ -206,14 +227,30 @@ def run(config: Config, progress: Progress | None = None) -> dict:
     progress.done()
 
     progress.start("score val")
+    stacker = None
+    if config.stacking:
+        click_area = click["area_sqm"].to_numpy(dtype=float)
+        click_log = _log_preds(models, click, features, categories)
+        click_types = click["collateral_type"].to_numpy()
+        click_cross = to_price(_cross_fit(click_log, log_ppsqm(click), click_types), click_area)
+        stacker = fit_stacker(click_log, log_ppsqm(click), click_types)
     scored = {}
     for name in VIEWS:
         frame = views[name]
         y = frame[TARGET].to_numpy(dtype=float)
-        scored[name] = {"rows": len(frame), **metrics(y, ensemble_pred(frame, weights))}
+        if not config.stacking:
+            pred = ensemble_pred(frame, weights)
+        elif name == PRIMARY:
+            pred = click_cross
+        else:
+            pred = to_price(
+                apply_stacker(stacker, _log_preds(models, frame, features, categories),
+                              frame["collateral_type"].to_numpy()),
+                frame["area_sqm"].to_numpy(dtype=float))
+        scored[name] = {"rows": len(frame), **metrics(y, pred)}
     progress.done()
 
-    return {
+    result = {
         "config": asdict(config),
         "views": scored,
         "weights": weights,
@@ -222,6 +259,10 @@ def run(config: Config, progress: Progress | None = None) -> dict:
         "fit_rows": len(prep["fit_rows"]),
         "noise_dropped": prep["noise_dropped"],
     }
+    if config.stacking:
+        result["stacker"] = stacker
+        result["stacking_note"] = "click score is 2-fold cross-fitted on val click rows"
+    return result
 
 
 def accept(base: dict, cand: dict, max_view_loss: float = 0.2) -> tuple[bool, str]:

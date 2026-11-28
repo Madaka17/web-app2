@@ -135,3 +135,27 @@ def test_latest_full_skips_quick_and_other_names(tmp_path):
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     assert latest_full("baseline", path)["tag"] == "old-full"
     assert latest_full("missing", path) is None
+
+
+# --- stacked config --------------------------------------------------------
+
+def test_stacked_config_is_best_plus_stacking():
+    base = evaluate.CONFIGS[evaluate.BEST]
+    stacked = evaluate.CONFIGS["stacked"]
+    assert stacked.name == "stacked"
+    assert stacked.stacking is True
+    assert stacked.noise_max_gap == base.noise_max_gap
+    assert stacked.extra_features == base.extra_features
+    assert stacked.params == base.params
+
+
+def test_run_quick_stacked_reports_stacker(monkeypatch, raw_sample):
+    monkeypatch.setattr(evaluate, "load_raw", lambda: raw_sample.copy())
+    result = run(Config("s", quick=True, stacking=True))
+    assert result["stacking_note"] == "click score is 2-fold cross-fitted on val click rows"
+    assert set(result["stacker"]["global"]) == {"CatBoost", "LightGBM", "XGBoost"}
+    assert sum(result["stacker"]["global"].values()) == pytest.approx(1.0)
+    for view in ("click", "dropdown", "listing"):
+        assert np.isfinite(result["views"][view]["MdAPE"])
+    import json as _json
+    _json.dumps(result["stacker"])  # must be JSON-serialisable
