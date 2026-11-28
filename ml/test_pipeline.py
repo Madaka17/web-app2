@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import prepare_data as pdata
+
 from prepare_data import (
     CATEGORICAL, FEATURES, MAX_VALUE, MIN_VALUE, TARGET, TEST_YEARS,
     add_features, build_reference, build_training_frame, clean, split, to_price,
@@ -350,3 +352,84 @@ class TestMetricsFile:
     def test_feature_importance_sums_to_one(self):
         m = json.loads((HERE / "models/metrics.json").read_text(encoding="utf-8"))
         assert sum(m["feature_importance"].values()) == pytest.approx(1.0, abs=1e-3)
+
+
+def _condo_history(rows: list[tuple[float, float, float, float]]) -> pd.DataFrame:
+    """(area_sqm, appraisal_value, latitude, longitude) per listing, one district."""
+    area, value, lat, lon = (np.array(col, dtype=float) for col in zip(*rows))
+    n = len(rows)
+    return pd.DataFrame({
+        "collateral_type": ["คอนโด"] * n, "province": ["กรุงเทพมหานคร"] * n,
+        "district": ["คลองเตย"] * n, "sub_district": ["คลองเตย"] * n,
+        "area_sqm": area, "n_units": [1] * n, "year": [2569] * n,
+        "appraisal_value": value, "latitude": lat, "longitude": lon,
+    })
+
+
+def _twenty_condos_nearby() -> pd.DataFrame:
+    """Ten 30 sqm condos at 150k/sqm and ten 120 sqm at 80k/sqm, all within ~1 km."""
+    rows = []
+    for i in range(10):
+        lat = 13.720 + i * 0.0001
+        rows.append((30.0, 150_000.0 * 30.0, lat, 100.56))
+        rows.append((120.0, 80_000.0 * 120.0, lat + 0.00005, 100.56))
+    return _condo_history(rows)
+
+
+class TestFeaturesV2:
+    def test_v2_columns_finite(self, sample):
+        out, _ = clean(sample)
+        f = add_features(out, build_reference(out))
+        assert np.isfinite(f[list(pdata.EXTRA_V2)].to_numpy()).all()
+
+    def test_v2_columns_finite_with_and_without_pins(self):
+        hist = _twenty_condos_nearby()
+        ref = build_reference(hist)
+        pinned = hist.head(3).drop(columns="appraisal_value")
+        unpinned = pinned.assign(latitude=np.nan, longitude=np.nan)
+        f = add_features(pd.concat([pinned, unpinned], ignore_index=True), ref)
+        assert np.isfinite(f[list(pdata.EXTRA_V2)].to_numpy()).all()
+        assert (f.loc[3:, "knn_iqr"] == 0.0).all()
+
+    def test_proj_area_ratio_zero_without_project(self, sample):
+        out, _ = clean(sample)
+        f = add_features(out, build_reference(out))
+        assert (f["proj_area_ratio"] == 0.0).all()
+
+    def test_knn_sz_prefers_similar_size(self):
+        ref = build_reference(_twenty_condos_nearby())
+        probe = _condo_history([(32.0, 1.0, 13.720, 100.56)]).drop(columns="appraisal_value")
+        f = add_features(probe, ref)
+        assert np.exp(f["knn_sz_ppsqm"].iloc[0]) == pytest.approx(150_000.0, rel=0.01)
+
+    def test_knn_sz_falls_back_when_fewer_than_three_similar(self):
+        hist = _condo_history([(120.0, 80_000.0 * 120.0, 13.720 + i * 0.0001, 100.56)
+                               for i in range(10)])
+        f = add_features(hist.head(1).drop(columns="appraisal_value"), build_reference(hist))
+        assert f["knn_sz_ppsqm"].iloc[0] == f["knn_ppsqm"].iloc[0]
+        assert f["knn_sz_dist_m"].iloc[0] == f["knn_dist_m"].iloc[0]
+
+    def test_proj_area_from_fit_only(self):
+        fit = _condo_history([(30.0, 4.5e6, 13.720, 100.56), (40.0, 6e6, 13.721, 100.56)])
+        fit["project_key"] = "projectalpha"
+        val = _condo_history([(90.0, 9e6, 13.722, 100.56)])
+        val["project_key"] = "projectbeta"
+        ref = build_reference(fit)
+        assert "projectbeta" not in ref["proj_area"].index.get_level_values("project_key")
+        probe = val.drop(columns="appraisal_value")
+        assert add_features(probe, ref)["proj_area_ratio"].iloc[0] == 0.0
+
+    def test_old_reference_without_size_columns_still_works(self):
+        # The served bundle was built before "area" and "proj_area" existed.
+        hist = _twenty_condos_nearby()
+        hist["project_key"] = "projectalpha"
+        ref = build_reference(hist)
+        for entry in ref["geo"].values():
+            del entry["area"]
+        del ref["proj_area"]
+        probe = hist.head(1).drop(columns="appraisal_value")
+        f = add_features(probe, ref)
+        assert np.isfinite(f[list(pdata.EXTRA_V2)].to_numpy()).all()
+        assert f["knn_sz_ppsqm"].iloc[0] == f["knn_ppsqm"].iloc[0]
+        assert f["knn_sz_dist_m"].iloc[0] == f["knn_dist_m"].iloc[0]
+        assert (f["proj_area_ratio"] == 0.0).all()

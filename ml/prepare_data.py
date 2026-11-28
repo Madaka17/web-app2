@@ -97,6 +97,8 @@ NUMERIC = [
     "knn_dist_m",
 ]
 FEATURES = CATEGORICAL + NUMERIC
+# Computed by add_features but not yet served; configs opt in one by one.
+EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
 TARGET = "appraisal_value"
 
 # Appraisals below this are data-entry noise (the raw min is 0.01 THB).
@@ -142,6 +144,11 @@ GEO_RADII_M = (1000.0, 2000.0)
 # A map click within this distance of a project's pin is taken to be that project.
 PROJECT_SNAP_M = 75.0
 KNN_K = 15
+# Size-aware knn: take the KNN_SZ_POOL nearest, keep those within SIZE_RATIO of
+# the row's area, and use the KNN_K nearest of those when at least KNN_SZ_MIN remain.
+KNN_SZ_POOL = 100
+SIZE_RATIO = (0.7, 1.43)
+KNN_SZ_MIN = 3
 # Out-of-fold comparables for fit rows: each row is described by the other folds.
 OOF_FOLDS = 5
 # Stand-in for a fact the listing does not state; trees split it off cleanly.
@@ -438,6 +445,9 @@ def build_reference(hist: pd.DataFrame) -> dict:
         "by_area": (h.groupby(AREA_KEY)["lppsqm"].median().reset_index()
                     .rename(columns={"lppsqm": "nn_ppsqm", "area_sqm": "nn_area"})
                     .sort_values("nn_area")),
+        # Median floor area per project; proj_area_ratio compares a listing to it.
+        "proj_area": (h.dropna(subset=["project_key"])
+                      .groupby(["collateral_type", "project_key"])["area_sqm"].median()),
     }
 
 
@@ -479,6 +489,7 @@ def _geo_index(h: pd.DataFrame) -> dict:
             "tree": BallTree(np.radians(g[["latitude", "longitude"]].to_numpy(dtype=float)),
                              metric="haversine"),
             "lppsqm": g["lppsqm"].to_numpy(dtype=float),
+            "area": g["area_sqm"].to_numpy(dtype=float),
         }
     return out
 
@@ -506,6 +517,9 @@ def _geo_features(out: pd.DataFrame, ref: dict, fallback: np.ndarray) -> dict:
         "geo2_ppsqm": fallback.copy(), "geo2_n": np.zeros(n),
         # 9.0 in log space and 50 km stand for "nothing nearby on record".
         "knn_ppsqm": fallback.copy(), "knn_dist_m": np.full(n, 50_000.0),
+        # Unpinned rows: size-aware knn is the plain knn, and there is no spread.
+        "knn_sz_ppsqm": fallback.copy(), "knn_sz_dist_m": np.full(n, 50_000.0),
+        "knn_iqr": np.zeros(n),
     }
     coords = out[["latitude", "longitude"]].to_numpy(dtype=float)
     pinned = ~np.isnan(coords).any(axis=1)
@@ -518,11 +532,43 @@ def _geo_features(out: pd.DataFrame, ref: dict, fallback: np.ndarray) -> dict:
             med, cnt = radius_medians(index, coords[rows], radius)
             res[f"{name}_ppsqm"][rows] = _shrink(med, cnt, fallback[rows], SHRINK["geo"])
             res[f"{name}_n"][rows] = cnt
-        k = min(KNN_K, len(index["lppsqm"]))
-        dist, ix = index["tree"].query(np.radians(coords[rows]), k=k)
-        res["knn_ppsqm"][rows] = np.median(index["lppsqm"][ix], axis=1)
-        res["knn_dist_m"][rows] = dist[:, -1] * EARTH_M
+        pool = min(KNN_SZ_POOL, len(index["lppsqm"]))
+        dist, ix = index["tree"].query(np.radians(coords[rows]), k=pool)
+        lp = index["lppsqm"][ix]
+        k = min(KNN_K, pool)
+        res["knn_ppsqm"][rows] = np.median(lp[:, :k], axis=1)
+        res["knn_dist_m"][rows] = dist[:, k - 1] * EARTH_M
+        q25, q75 = np.percentile(lp[:, :k], [25, 75], axis=1)
+        res["knn_iqr"][rows] = q75 - q25
+        sz_p, sz_d = _size_knn(index, out["area_sqm"].to_numpy(dtype=float)[rows],
+                               dist, ix, res["knn_ppsqm"][rows], res["knn_dist_m"][rows])
+        res["knn_sz_ppsqm"][rows] = sz_p
+        res["knn_sz_dist_m"][rows] = sz_d
     return res
+
+
+def _size_knn(index: dict, area: np.ndarray, dist: np.ndarray, ix: np.ndarray,
+              knn_p: np.ndarray, knn_d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Median log ppsqm and farthest distance of the KNN_K nearest listings whose
+    area is within SIZE_RATIO of the row's. Rows with fewer than KNN_SZ_MIN such
+    listings keep the plain knn values. An index without areas (built before
+    they were stored) cannot filter by size, so it always keeps them."""
+    if "area" not in index:
+        return knn_p.copy(), knn_d.copy()
+    lo, hi = SIZE_RATIO
+    cand = index["area"][ix]
+    ok = (cand >= lo * area[:, None]) & (cand <= hi * area[:, None])
+    take = ok & (np.cumsum(ok, axis=1) <= KNN_K)
+    enough = take.sum(axis=1) >= KNN_SZ_MIN
+    vals = np.where(take, index["lppsqm"][ix], np.nan)
+    far = np.where(take, dist, 0.0).max(axis=1) * EARTH_M
+    sz_p = knn_p.copy()
+    sz_d = knn_d.copy()
+    if enough.any():
+        # Only rows with KNN_SZ_MIN+ survivors reach nanmedian, so no all-NaN slice.
+        sz_p[enough] = np.nanmedian(vals[enough], axis=1)
+        sz_d[enough] = far[enough]
+    return sz_p, sz_d
 
 
 def _shrink(med: np.ndarray, n: np.ndarray, parent: np.ndarray, k: float) -> np.ndarray:
@@ -618,12 +664,24 @@ def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     out["proj_ppsqm"] = _shrink(lookup(ref["proj"], proj_key, "med"), proj_n, sd, SHRINK["proj"])
     out["proj_n"] = np.nan_to_num(proj_n)
     out = out.assign(**_geo_features(out, ref, sd))
+    out["proj_area_ratio"] = _proj_area_ratio(out, ref)
     # A house that names (or snaps to) a project is in that estate.
     in_project = out["project_key"].notna() & out["collateral_type"].isin(ESTATE_TYPES)
     out["estate"] = out["estate"].astype(float).where(~(out["estate"].isna() & in_project), IN_ESTATE)
     for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude"):
         out[col] = out[col].astype(float).fillna(UNKNOWN)
     return out
+
+
+def _proj_area_ratio(out: pd.DataFrame, ref: dict) -> np.ndarray:
+    """log area minus log of the project's median area; 0 with no project on record."""
+    table = ref.get("proj_area")
+    if table is None or not len(table):
+        return np.zeros(len(out))
+    idx = pd.MultiIndex.from_frame(out[["collateral_type", "project_key"]])
+    med = table.reindex(idx).to_numpy(dtype=float)
+    ratio = out["log_area"].to_numpy(dtype=float) - np.log(med)
+    return np.nan_to_num(ratio, nan=0.0)
 
 
 def build_training_frame(train: pd.DataFrame) -> pd.DataFrame:

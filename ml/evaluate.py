@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from prepare_data import (
-    CATEGORICAL, FEATURES, TARGET, build_reference, build_training_frame,
+    CATEGORICAL, EXTRA_V2, FEATURES, TARGET, build_reference, build_training_frame,
     clean, load_raw, log_ppsqm, split,
 )
 from progress import Progress
@@ -55,6 +55,13 @@ CONFIGS: dict[str, Config] = {"baseline": Config("baseline")}
 BEST = "baseline"
 CONFIGS["noise_0.7"] = replace(CONFIGS[BEST], name="noise_0.7", noise_max_gap=0.7)
 CONFIGS["noise_0.5"] = replace(CONFIGS[BEST], name="noise_0.5", noise_max_gap=0.5)
+CONFIGS["features_v2"] = replace(CONFIGS[BEST], name="features_v2",
+                                 extra_features=CONFIGS[BEST].extra_features + EXTRA_V2)
+# One column at a time, for when the full set is rejected and a single one may pass.
+for _col in EXTRA_V2:
+    CONFIGS[f"features_v2_{_col}"] = replace(
+        CONFIGS[BEST], name=f"features_v2_{_col}",
+        extra_features=CONFIGS[BEST].extra_features + (_col,))
 
 
 def pick_weights(val_pred: dict, y_val: np.ndarray, min_weight: float = 0.10) -> dict:
