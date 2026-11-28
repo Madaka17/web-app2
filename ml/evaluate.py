@@ -68,6 +68,19 @@ CONFIGS["osm"] = replace(CONFIGS[BEST], name="osm",
                          extra_features=CONFIGS[BEST].extra_features + OSM_FEATURES)
 
 
+def tuned_params_from(path: Path) -> dict | None:
+    """Per-model structural params from tune.py's JSON, without its `_meta` block."""
+    if not path.exists():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return {k: v for k, v in raw.items() if k != "_meta"}
+
+
+_tuned = tuned_params_from(OUT / "tuned_params.json")
+if _tuned is not None:
+    CONFIGS["tuned"] = replace(CONFIGS[BEST], name="tuned", params=_tuned)
+
+
 def pick_weights(val_pred: dict, y_val: np.ndarray, min_weight: float = 0.10) -> dict:
     """Constrained grid search for blend weights, maximising validation R2 on baht.
     Every model keeps at least min_weight, as in train_models.main()."""

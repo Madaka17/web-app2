@@ -47,3 +47,6 @@ __pycache__/
 
 # Progress and log output from long training runs (ml/).
 ml/train_logs/
+
+# Smoke-run output of ml/tune.py --quick; never feeds the real tuned config.
+ml/models/tuned_params_quick.json
