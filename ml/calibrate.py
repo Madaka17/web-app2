@@ -23,7 +23,7 @@ import numpy as np
 
 from decision import components, decide, fit_thresholds, screening, wqs
 from evaluation import conformal_ratio_bounds, coverage, iaao
-from prepare_data import FEATURES, TARGET, clean, load_raw, split, to_price
+from prepare_data import TARGET, clean, load_raw, split, to_price
 from train_models import app_views, as_categorical
 
 BUNDLE = Path("models/ensemble.joblib")
@@ -38,7 +38,7 @@ VIEWS = {"calibration": "click", "calibration_dropdown": "dropdown"}
 def predict_each(bundle: dict, featured) -> dict[str, np.ndarray]:
     """Each served model's price for each row of a featured view."""
     area = featured["area_sqm"].to_numpy(dtype=float)
-    X_raw = featured[FEATURES]
+    X_raw = featured[bundle["features"]]
     X_cat = as_categorical(X_raw, bundle["categories"])
     return {
         n: to_price(m.predict(X_raw if n == "CatBoost" else X_cat), area)
