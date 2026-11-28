@@ -38,6 +38,30 @@ def test_reject_one_view_loses():
     assert "dropdown" in reason
 
 
+def test_accept_view_loss_of_exactly_point_two():
+    base = _views((10.0, 0.80), (5.0, 0.70), (9.0, 0.85))
+    # dropdown worsens by exactly 0.2 points; 5.2 - 5.0 is 0.2000000000000002 in
+    # floats, so the comparison must allow for that noise
+    cand = _views((9.0, 0.81), (5.2, 0.71), (8.0, 0.86))
+    ok, reason = accept(base, cand)
+    assert ok is True, reason
+
+
+def test_main_unknown_against_exits_before_training(monkeypatch, capsys):
+    import evaluate as ev
+
+    monkeypatch.setattr(ev, "latest_full", lambda name, path=None: None)
+
+    def no_training(*args, **kwargs):
+        raise AssertionError("training must not start when --against is unknown")
+
+    monkeypatch.setattr(ev, "run", no_training)
+    with pytest.raises(SystemExit) as exc:
+        ev.main(["baseline", "--against", "nonexistent_name"])
+    assert exc.value.code == 1
+    assert "nonexistent_name" in capsys.readouterr().err
+
+
 def test_reject_r2_down():
     base = _views((10.0, 0.80), (12.0, 0.70), (9.0, 0.85))
     # MdAPE improves everywhere but mean R2 drops

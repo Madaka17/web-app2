@@ -53,6 +53,8 @@ class Config:
 
 CONFIGS: dict[str, Config] = {"baseline": Config("baseline")}
 BEST = "baseline"
+CONFIGS["noise_0.7"] = replace(CONFIGS[BEST], name="noise_0.7", noise_max_gap=0.7)
+CONFIGS["noise_0.5"] = replace(CONFIGS[BEST], name="noise_0.5", noise_max_gap=0.5)
 
 
 def pick_weights(val_pred: dict, y_val: np.ndarray, min_weight: float = 0.10) -> dict:
@@ -110,11 +112,15 @@ def prepare(config: Config, progress: Progress | None = None) -> dict:
     val_rows = train_all[train_all.fold == "val"]
 
     progress.start("noise filter")
+    noise_dropped: dict[str, int] = {}
     if config.noise_max_gap is not None:
-        from label_noise import noise_mask  # added in a later task
+        from label_noise import noise_mask
         drop = np.asarray(noise_mask(fit_rows, config.noise_max_gap), dtype=bool)
+        noise_dropped, note = _noise_summary(fit_rows, drop)
         fit_rows = fit_rows[~drop]
-    progress.done()
+        progress.done(note)
+    else:
+        progress.done()
 
     progress.start("build fit frame")
     fit_frame = build_training_frame(fit_rows)
@@ -131,7 +137,23 @@ def prepare(config: Config, progress: Progress | None = None) -> dict:
         "val_views": val_views,
         "categories": {c: sorted(train_all[c].unique()) for c in CATEGORICAL},
         "features": FEATURES + list(config.extra_features),
+        "noise_dropped": noise_dropped,
     }
+
+
+def _noise_summary(fit_rows, drop: np.ndarray) -> tuple[dict[str, int], str]:
+    """Dropped rows per collateral_type, and a one-line note with each type's drop share."""
+    types = fit_rows["collateral_type"].to_numpy()
+    counts: dict[str, int] = {}
+    parts = []
+    for t in sorted(set(types)):
+        total = int((types == t).sum())
+        gone = int((drop & (types == t)).sum())
+        if gone:
+            counts[str(t)] = gone
+        parts.append(f"{t} {gone}/{total} ({gone / total:.2%})")
+    note = f"dropped {int(drop.sum())} of {len(drop)}: " + "; ".join(parts)
+    return counts, note
 
 
 def run(config: Config, progress: Progress | None = None) -> dict:
@@ -174,6 +196,7 @@ def run(config: Config, progress: Progress | None = None) -> dict:
         "features": features,
         "seconds": round(time.monotonic() - started, 1),
         "fit_rows": len(prep["fit_rows"]),
+        "noise_dropped": prep["noise_dropped"],
     }
 
 
@@ -190,7 +213,7 @@ def accept(base: dict, cand: dict, max_view_loss: float = 0.2) -> tuple[bool, st
         return False, f"mean R2 not higher ({cand_r2:.4f} vs {base_r2:.4f})"
     for v in VIEWS:
         loss = cand[v]["MdAPE"] - base[v]["MdAPE"]
-        if loss > max_view_loss:
+        if loss > max_view_loss + 1e-9:
             return False, (f"{v} MdAPE worse by {loss:.2f} points "
                            f"(limit {max_view_loss:.2f})")
     return True, (f"mean MdAPE {base_mdape:.2f} -> {cand_mdape:.2f}, "
