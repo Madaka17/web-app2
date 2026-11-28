@@ -103,8 +103,12 @@ FEATURE_LABELS = {
     "building_age": ("อายุอาคาร (ค่าเสื่อม)", "CalendarClock"),
     "transit_m": ("ระยะถึงรถไฟฟ้า", "MapPin"),
     "estate": ("อยู่ในหมู่บ้านจัดสรรหรือไม่", "Home"),
+    "knn_sz_ppsqm": ("ราคาต่อ ตร.ม. ของประกาศใกล้เคียงที่ขนาดใกล้กัน", "MapPin"),
+    "knn_sz_dist_m": ("ระยะถึงประกาศใกล้เคียงที่ขนาดใกล้กัน", "MapPin"),
+    "knn_iqr": ("การกระจายราคาของประกาศใกล้เคียง", "MapPin"),
+    "proj_area_ratio": ("ขนาดห้องเทียบกับค่ากลางในโครงการ", "Maximize"),
 }
-# The model has 42 features; a bar chart of all of them is a wall, not an
+# The model has ~50 features; a bar chart of all of them is a wall, not an
 # explanation. The panel shows the ones that actually move a prediction.
 FEATURES_SHOWN = 8
 

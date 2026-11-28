@@ -488,3 +488,25 @@ class TestFeaturesV2:
         assert f["knn_sz_ppsqm"].iloc[0] == f["knn_ppsqm"].iloc[0]
         assert f["knn_sz_dist_m"].iloc[0] == f["knn_dist_m"].iloc[0]
         assert (f["proj_area_ratio"] == 0.0).all()
+
+
+class TestFeatureLabels:
+    """Every served feature shown in the top-8 importance has a Thai label."""
+
+    def test_top_features_in_bundle_have_labels(self, bundle):
+        import json as _json
+        from api import FEATURE_LABELS
+        metrics = _json.loads((HERE / "models/metrics.json").read_text(encoding="utf-8"))
+        top = list(metrics["feature_importance"])[:8]
+        served_top = [k for k in top if k in bundle["features"]]
+        assert served_top, "expected at least one served feature in the top 8"
+        missing = [k for k in served_top if k not in FEATURE_LABELS]
+        assert missing == []
+
+    def test_predict_response_never_shows_a_raw_feature_name(self, client, bundle):
+        r = client.post("/api/predict", json={
+            "lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo",
+            "bedrooms": 1, "buildingAge": 5})
+        labels = [f["label"] for f in r.get_json()["features"]]
+        assert labels
+        assert not set(labels) & set(bundle["features"])

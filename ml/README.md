@@ -51,6 +51,9 @@ An appraiser finds what comparable properties nearby go for and adjusts.
 | `geo1_ppsqm`, `geo2_ppsqm` | same type within 1 km / 2 km |
 | `comp_ppsqm`, `comp2_ppsqm`, `nn_ppsqm` | same district, type and (nearest) size |
 | `band_ppsqm`, `sd_ppsqm`, `dt_ppsqm`, … | size band, sub-district, district, province, type |
+| `knn_sz_ppsqm`, `knn_sz_dist_m` | the 15 nearest same-type listings whose size is within ×0.7–×1.43 of this one, from a pool of 100 |
+| `knn_iqr` | price spread (interquartile) among the 15 nearest |
+| `proj_area_ratio` | log size vs the project's median size |
 
 Each level is shrunk toward the wider one by its row count, so a project with
 two listings cannot outvote its sub-district while one with forty can.
@@ -76,12 +79,17 @@ not know:
 
 | input | what the model gets | rows | R² | MdAPE | within ±20% |
 |---|---|---|---|---|---|
-| **map click** (headline) | pin, type, size; project snapped from the pin | 16,071 | **0.866** | **11.4%** | **72.2%** |
-| sub-district dropdown | type, size, sub-district - no pin | 22,926 | 0.750 | 22.3% | 45.8% |
-| full listing | everything the listing states | 22,926 | 0.833 | 13.2% | 65.9% |
+| **map click** (headline) | pin, type, size; project snapped from the pin | 16,071 | **0.8725** | **11.26%** | **72.7%** |
+| sub-district dropdown | type, size, sub-district - no pin | 22,926 | 0.7493 | 22.36% | 45.8% |
+| full listing | everything the listing states | 22,926 | 0.8348 | 13.04% | 66.0% |
 
-Per model on the map-click view: CatBoost R² 0.872, LightGBM 0.869, XGBoost
-0.845, ensemble (0.45 / 0.1 / 0.45) 0.866.
+Per model on the map-click view: CatBoost R² 0.8754 / MdAPE 11.45%, LightGBM
+0.8732 / 11.38%, XGBoost 0.8569 / 11.45%, ensemble (weights CatBoost 0.45 /
+LightGBM 0.15 / XGBoost 0.40) 0.8725 / 11.26%.
+
+The previous model scored 0.866 / 11.4% (map click), 0.750 / 22.3% (dropdown)
+and 0.833 / 13.2% (full listing). The map-click view gained the most; the
+dropdown barely moved.
 
 The dropdown alone cannot reach the same accuracy: within one sub-district a
 condo can ask twice what the next one does, and only a pin says which.
@@ -96,13 +104,45 @@ By property type, map click (`calibrate.py`):
 
 | segment | n | MdAPE | within ±20% |
 |---|---|---|---|
-| คอนโด | 11,267 | 9.6% | 80.4% |
-| ทาวน์เฮ้าส์ | 1,704 | 16.3% | 58.0% |
-| บ้านเดี่ยว | 2,656 | 17.3% | 54.7% |
-| ที่ดิน | 444 | 34.8% | 28.6% |
+| คอนโด | 11,267 | 9.4% | 81.1% |
+| ทาวน์เฮ้าส์ | 1,704 | 15.7% | 59.5% |
+| บ้านเดี่ยว | 2,656 | 17.0% | 56.0% |
+| ที่ดิน | 444 | 33.9% | 30.9% |
 
 Asking prices are noisier than appraisals: the same unit is listed at very
 different prices by different agents, which caps how well any model can do.
+
+## What changed (2026-11)
+
+The served model gained four comparable features (`features_v2`) and the
+method for deciding changes was tightened at the same time.
+
+**Method.** Changes are decided on a validation harness, `evaluate.py`, never
+on the test rows. It scores each candidate on three validation views (map
+click, sub-district dropdown, full listing). A change is accepted only if the
+mean MdAPE over the three views falls, the mean R² rises, and no view's MdAPE
+worsens by more than 0.2 points. Every run is appended to
+`models/experiments.jsonl`. The test rows are opened once, at the end, for the
+configuration that won.
+
+| lever | val mean R² | val mean MdAPE | decision |
+|---|---|---|---|
+| baseline | 0.8343 | 16.12% | — |
+| label-noise filter, gap ×2 (`noise_0.7`) | 0.8067 | 16.34% | rejected |
+| label-noise filter, gap ×1.65 (`noise_0.5`) | 0.7968 | 16.61% | rejected |
+| features_v2: size-aware knn, knn spread, project size ratio | 0.8370 | 15.90% | **accepted** |
+| + OpenStreetMap rail/mall/hospital/school/road/CBD distances | 0.8394 | 15.90% (15.905 vs 15.901) | rejected (MdAPE not lower) |
+| Optuna-tuned params | 0.8371 | 16.07% | rejected |
+| per-type stacked blend | 0.8386 | 15.95% | rejected |
+
+- The noise filter removed real high-priced listings, so R² fell.
+- OSM distances and the stacked blend raised R² slightly but did not lower MdAPE.
+- Tuned params were searched at learning rate 0.1 with early stopping. They did
+  not transfer to the final fit, which uses 0.04 with 2000 trees.
+
+`label_noise.py`, `osm_features.py`, `stacking.py`, `tune.py` and
+`experiment_per_type.py` hold the rejected levers; they stay in the repo so the
+rejections can be reproduced.
 
 ## ค่าเสื่อม (building age)
 
@@ -187,12 +227,22 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 ## Retraining
 
 ```bash
+.venv/bin/python evaluate.py <config> [--quick] [--against <config>]   # validation harness, logs to models/experiments.jsonl
+.venv/bin/python tune.py              # optional: Optuna search for params (writes models/tuned_params.json)
+.venv/bin/python fetch_osm.py         # one-off OSM fetch -> data/osm_pois.json
 .venv/bin/python train_models.py      # ~15 min, writes models/ensemble.joblib
+.venv/bin/python train_models.py --quick --out DIR   # smoke bundle in DIR, not the served one
 .venv/bin/python calibrate.py         # intervals from held-out error
 .venv/bin/python build_location_map.py
 .venv/bin/python projects.py          # village/condo index and grades
 .venv/bin/python -m pytest test_pipeline.py -q
 ```
+
+`train_models.py` builds the configuration named by `evaluate.BEST` unless
+another is given. While it runs it prints one line per step, `[n/N] ▶ step`
+when the step starts and `[n/N] ✓ step` when it ends, with a percentage and an
+ETA on the way. `evaluate.py --quick` trains 200 trees per model, enough to
+check that a change runs, not to judge it.
 
 ## Files
 
@@ -205,8 +255,22 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 | `eval_breakdown.py` | accuracy by type, province, area, value band |
 | `estate.py` | in/out of a housing estate, premium, grade bands |
 | `projects.py` | project index and grades → models/projects.json |
+| `evaluate.py` | validation harness: one configuration, three validation views, accept/reject against a reference |
+| `label_noise.py` | drops listings whose asking price sits far from their comparables (rejected lever) |
+| `osm_features.py` | OpenStreetMap distances to rail, malls, hospitals, schools, roads and CBD (rejected lever) |
+| `fetch_osm.py` | one-off fetch of OSM points of interest to data/osm_pois.json |
+| `tune.py` | Optuna search over model parameters (rejected; kept for reproducibility) |
+| `stacking.py` | stacked blend weights, fitted per property type (rejected) |
+| `progress.py` | step progress lines with percentage and ETA for long runs |
+| `experiment_per_type.py` | one ensemble per property type vs the single global one (rejected) |
 | `api.py` | Flask serving layer |
-| `test_pipeline.py` | 39 tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API |
+| `test_pipeline.py` | 53 tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API, feature labels |
+| `test_evaluate.py` | the validation harness (`evaluate.py`) |
+| `test_label_noise.py` | the fit-row noise filter and its wiring in `evaluate.py` |
+| `test_osm.py` | OpenStreetMap distance features |
+| `test_stacking.py` | per-type stacking of the base models |
+| `test_tune.py` | the Optuna tuning step and the tuned-config loader |
+| `test_progress.py` | step progress lines and ETA |
 
 ## Limits worth repeating
 
