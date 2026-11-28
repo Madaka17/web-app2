@@ -4,6 +4,13 @@ The holdout is carved out of the FIT frame only (TEST_YEARS rows of it). Val and
 test rows are never read here. Results go to models/tuned_params.json, which the
 `tuned` config in evaluate.py picks up.
 
+Only dimensions that take effect are searched:
+- CatBoost: `subsample` (0.5-1.0), not `bagging_temperature`. CatBoost 1.2.10
+  defaults to bootstrap_type=MVS, which silently ignores bagging_temperature;
+  MVS uses `subsample`, so the default bootstrap is kept.
+- LightGBM: `subsample` only works with `subsample_freq` > 0 (bagging_freq
+  defaults to 0), so trials and the emitted params fix `subsample_freq=1`.
+
 How to run (from the ml folder):
     .venv\\Scripts\\python tune.py --trials 40 --timeout 2700
     .venv\\Scripts\\python tune.py --quick      (writes tuned_params_quick.json)
@@ -35,6 +42,9 @@ TRIAL_ROWS = 50_000
 TRIAL_LR = 0.1
 TRIAL_CAP = 3_000
 PATIENCE = 100
+# LightGBM ignores `subsample` unless `subsample_freq` > 0 (bagging_freq defaults to 0),
+# so it is fixed here, emitted with the tuned params, and carried into final training.
+LGBM_SUBSAMPLE_FREQ = 1
 
 
 def inner_split(fit_frame: pd.DataFrame, frac: float = 0.15,
@@ -55,7 +65,7 @@ def _suggest(name: str, trial: optuna.Trial) -> dict:
             "depth": trial.suggest_int("depth", 6, 10),
             "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1, 10, log=True),
             "random_strength": trial.suggest_float("random_strength", 0, 2),
-            "bagging_temperature": trial.suggest_float("bagging_temperature", 0, 1),
+            "subsample": trial.suggest_float("subsample", 0.5, 1.0),
         }
     if name == "LightGBM":
         return {
@@ -87,7 +97,7 @@ def _train_and_score(name: str, params: dict, X_tr, y_tr, X_ho, y_ho) -> float:
     elif name == "LightGBM":
         model = LGBMRegressor(
             n_estimators=TRIAL_CAP, learning_rate=TRIAL_LR, objective="regression_l1",
-            random_state=SEED, verbose=-1, **params)
+            random_state=SEED, verbose=-1, subsample_freq=LGBM_SUBSAMPLE_FREQ, **params)
         model.fit(X_tr, y_tr, eval_X=X_ho, eval_y=y_ho,
                   callbacks=[lightgbm.early_stopping(PATIENCE, verbose=False)])
         pred = model.predict(X_ho, num_iteration=model.best_iteration_)
@@ -121,7 +131,10 @@ def tune_study(name: str, X_tr, y_tr, X_ho, y_ho, n_trials: int, timeout_s: int,
     study = optuna.create_study(direction="minimize",
                                 sampler=optuna.samplers.TPESampler(seed=42))
     study.optimize(objective, n_trials=n_trials, timeout=timeout_s, callbacks=[on_trial])
-    return dict(study.best_params), float(study.best_value)
+    params = dict(study.best_params)
+    if name == "LightGBM":
+        params["subsample_freq"] = LGBM_SUBSAMPLE_FREQ
+    return params, float(study.best_value)
 
 
 def tune_model(name: str, X_tr, y_tr, X_ho, y_ho, n_trials: int, timeout_s: int,

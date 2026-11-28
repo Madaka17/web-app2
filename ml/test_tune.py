@@ -9,7 +9,10 @@ import pandas as pd
 from prepare_data import CATEGORICAL, FEATURES, TEST_YEARS
 from train_models import as_categorical
 
+CATBOOST_KEYS = {"depth", "l2_leaf_reg", "random_strength", "subsample"}
 LIGHTGBM_KEYS = {"num_leaves", "min_child_samples", "subsample", "colsample_bytree", "reg_lambda"}
+# subsample_freq is fixed (not searched) so LightGBM's subsample actually takes effect.
+LIGHTGBM_OUT_KEYS = LIGHTGBM_KEYS | {"subsample_freq"}
 
 
 def _fit_frame(n_other: int = 200, n_test: int = 100) -> pd.DataFrame:
@@ -53,8 +56,18 @@ def test_tune_returns_space_keys():
     Xtr, ytr, Xho, yho = X.iloc[:200], y[:200], X.iloc[200:], y[200:]
     params = tune_model("LightGBM", Xtr, ytr, Xho, yho, n_trials=2, timeout_s=60, progress=None)
 
-    assert set(params) <= LIGHTGBM_KEYS
-    assert set(params) == LIGHTGBM_KEYS
+    assert set(params) == LIGHTGBM_OUT_KEYS
+    assert params["subsample_freq"] == 1
+
+
+def test_catboost_returns_space_keys():
+    from tune import tune_model
+
+    X, y = _tiny()
+    Xtr, ytr, Xho, yho = X.iloc[:200], y[:200], X.iloc[200:], y[200:]
+    params = tune_model("CatBoost", Xtr, ytr, Xho, yho, n_trials=2, timeout_s=60, progress=None)
+
+    assert set(params) == CATBOOST_KEYS
 
 
 def test_tuned_params_loader_ignores_meta(tmp_path):
