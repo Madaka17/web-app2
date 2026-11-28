@@ -97,10 +97,10 @@ NUMERIC = [
     "knn_dist_m",
 ]
 BASE_FEATURES = CATEGORICAL + NUMERIC
-# The served feature list. Stays equal to BASE_FEATURES until features_v2 is accepted.
-FEATURES = BASE_FEATURES
-# Computed by add_features but not yet served; configs opt in one by one.
+# Computed by add_features; features_v2 (accepted on main's protocol) is served.
 EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
+# The served feature list: every model is trained and predicted on this, and the bundle records it.
+FEATURES = BASE_FEATURES + list(EXTRA_V2)
 TARGET = "appraisal_value"
 
 # Appraisals below this are data-entry noise (the raw min is 0.01 THB).

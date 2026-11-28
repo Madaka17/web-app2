@@ -72,7 +72,7 @@ def test_main_unknown_against_exits_before_training(monkeypatch, capsys):
 # --- configs and models ----------------------------------------------------
 
 def test_configs_baseline_and_features_v2():
-    assert evaluate.BEST == "baseline"
+    assert evaluate.BEST == "features_v2"
     assert set(evaluate.CONFIGS) == {"baseline", "features_v2"}
     assert evaluate.CONFIGS["baseline"].extra_features == ()
     assert evaluate.CONFIGS["features_v2"].extra_features == EXTRA_V2
@@ -115,8 +115,10 @@ def test_prepare_fits_on_fit_rows_only(raw_sample):
     assert set(prep["fit_rows"]["fold"]) == {"fit"}
     assert len(prep["fit_rows"]) == (train_all.fold == "fit").sum()
     assert np.isfinite(log_ppsqm(prep["fit_frame"])).all()
+    val_index = set(train_all.index[train_all.fold == "val"])
     for view in prep["val_views"].values():
         assert len(view) <= (train_all.fold == "val").sum()
+        assert set(view.index) <= val_index, "every view must describe val rows only"
     assert np.isfinite(prep["val_views"]["listing"][TARGET].to_numpy(dtype=float)).all()
 
 

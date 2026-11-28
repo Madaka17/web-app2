@@ -114,8 +114,9 @@ FEATURE_LABELS = {
     "transit_m": ("ระยะถึงรถไฟฟ้า", "MapPin"),
     "estate": ("อยู่ในหมู่บ้านจัดสรรหรือไม่", "Home"),
 }
-# The model has 42 features; a bar chart of all of them is a wall, not an
-# explanation. The panel shows the ones that actually move a prediction.
+# The model has one feature per entry in its bundle (len(BUNDLE["features"])); a
+# bar chart of all of them is a wall, not an explanation. The panel shows the
+# ones that actually move a prediction.
 FEATURES_SHOWN = 8
 
 TYPE_LABELS = {v: k for k, v in PROPERTY_TYPES.items()}

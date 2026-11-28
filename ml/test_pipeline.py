@@ -14,7 +14,16 @@ from prepare_data import (
     CATEGORICAL, FEATURES, FOLD_SEED, MAX_VALUE, MIN_VALUE, TARGET, TEST_YEARS,
     add_features, assign_folds, build_reference, build_training_frame, clean, split, to_price,
 )
+from prepare_data import BASE_FEATURES, EXTRA_V2
 from train_models import serve_rows
+
+
+def test_served_features_include_every_extra_v2_feature():
+    """FEATURES is the list the served models train and predict on: it must carry the
+    validated EXTRA_V2 features on top of BASE_FEATURES, with no duplicates."""
+    assert set(EXTRA_V2) <= set(FEATURES)
+    assert FEATURES == BASE_FEATURES + list(EXTRA_V2)
+    assert len(FEATURES) == len(set(FEATURES))
 
 HERE = Path(__file__).parent
 

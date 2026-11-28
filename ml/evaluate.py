@@ -52,7 +52,7 @@ class Config:
 
 CONFIGS: dict[str, Config] = {"baseline": Config("baseline"),
                               "features_v2": Config("features_v2", extra_features=EXTRA_V2)}
-BEST = "baseline"
+BEST = "features_v2"
 
 
 def pick_weights(val_pred: dict, y_val: np.ndarray, min_weight: float = 0.10) -> dict:
