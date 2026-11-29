@@ -1,5 +1,5 @@
-"""Tests for make_test_plans. Everything except the OCR test is model-free; the
-OCR test skips when onnxruntime or the downloaded OCR model is missing."""
+"""Tests for make_test_plans, plan_text and the eval matchers. Everything except
+the OCR test is model-free; the OCR test skips when plan_ocr.available() is False."""
 import hashlib
 import io
 import json
@@ -9,10 +9,13 @@ import pytest
 from PIL import Image
 
 import make_test_plans as mtp
+import plan_ocr
 from eval_plan_ocr import line_has_both
+from plan_text import loose_match, thai_loose
 
 FIXTURES = Path(__file__).resolve().parent / "test_data" / "plans_fixture"
 FIXTURE_NAMES = ["plain", "vertical", "two_floor"]
+ROOM_KINDS = ("room_name", "room_dim")
 
 
 def _make(seed, **overrides):
@@ -25,10 +28,6 @@ def _png_sha256(img):
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return hashlib.sha256(buf.getvalue()).hexdigest()
-
-
-def _label_set(truth):
-    return {(label["text"], label["kind"]) for label in truth["labels"]}
 
 
 def test_same_seed_gives_same_truth_and_image_bytes():
@@ -81,23 +80,48 @@ def test_rooms_are_at_least_two_metres_per_side_and_fit_their_floor(seed, floors
     for floor in truth["floor_sizes"]:
         rooms = [r for r in truth["rooms"] if r["floor"] == floor["floor"]]
         total = sum(r["width_m"] * r["length_m"] for r in rooms)
-        assert total <= floor["width_m"] * floor["length_m"] + 1e-9
+        assert abs(total - floor["width_m"] * floor["length_m"]) <= 1e-6
 
 
-def test_truth_labels_include_each_room_name_and_dimension():
+@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("vertical", [False, True])
+def test_room_labels_sit_inside_their_room_unless_flagged(seed, vertical):
+    _, truth = _make(seed, floors=2, vertical_dims=vertical)
+    for label in truth["labels"]:
+        if label["kind"] not in ROOM_KINDS:
+            continue
+        rx0, ry0, rx1, ry1 = truth["rooms"][label["room"]]["rect"]
+        x0, y0, x1, y1 = label["bbox"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        # Rotated dims are offset to the right of the name by design, so only the
+        # horizontal labels are required to be centred in their room.
+        if label["kind"] == "room_name" or not label["vertical"]:
+            assert rx0 <= cx <= rx1 and ry0 <= cy <= ry1
+        if not label["collides"]:
+            assert rx0 <= x0 and x1 <= rx1 and ry0 <= y0 and y1 <= ry1
+
+
+def test_layout_collision_count_matches_labels_flagged():
+    _, truth = _make(5, floors=2, vertical_dims=True, font_px=22)
+    assert truth["layout_collisions"] == sum(1 for l in truth["labels"] if l["collides"])
+
+
+def test_truth_labels_name_every_room_and_floor_with_exact_text():
     _, truth = _make(5, floors=2)
-    labels = _label_set(truth)
-    for room in truth["rooms"]:
-        assert (room["name"], "room_name") in labels
-        assert (f'{room["width_m"]:.2f} x {room["length_m"]:.2f}', "room_dim") in labels
+    texts = [(l["text"], l["kind"]) for l in truth["labels"]]
+    for index, room in enumerate(truth["rooms"]):
+        assert (room["name"], "room_name") in texts
+        assert (f'{room["width_m"]:.2f} x {room["length_m"]:.2f}', "room_dim") in texts
+        owned = {l["kind"] for l in truth["labels"] if l["room"] == index}
+        assert owned == {"room_name", "room_dim"}
     for floor in truth["floor_sizes"]:
-        assert (f'{floor["width_m"]:.2f} x {floor["length_m"]:.2f}', "floor_dim") in labels
+        assert (f'{floor["width_m"]:.2f} x {floor["length_m"]:.2f}', "floor_dim") in texts
 
 
-def test_vertical_flag_is_set_on_room_dims_only_when_vertical_dims_on():
+def test_vertical_flag_is_set_on_all_room_dims_when_vertical_dims_on():
     _, truth_v = _make(4, vertical_dims=True)
-    assert any(l["vertical"] for l in truth_v["labels"] if l["kind"] == "room_dim")
-    assert all(not l["vertical"] for l in truth_v["labels"] if l["kind"] != "room_dim")
+    room_dims = [l for l in truth_v["labels"] if l["kind"] == "room_dim"]
+    assert room_dims and all(l["vertical"] for l in room_dims)
     _, truth_h = _make(4, vertical_dims=False)
     assert not any(l["vertical"] for l in truth_h["labels"])
 
@@ -108,10 +132,56 @@ def test_both_font_families_are_chosen_across_seeds():
     assert families == {"tahoma", "leelawadee"}
 
 
+def test_font_pick_skips_missing_font_files(monkeypatch):
+    if not (mtp.FONT_DIR / "tahoma.ttf").exists():
+        pytest.skip("tahoma.ttf not installed")
+    monkeypatch.setattr(mtp, "FONT_FILES", ["does_not_exist.ttf", "tahoma.ttf"])
+    _, truth = _make(3)
+    assert truth["font"] == "tahoma.ttf"
+
+
+def test_font_pick_raises_when_no_listed_font_exists(monkeypatch):
+    monkeypatch.setattr(mtp, "FONT_FILES", ["nope_one.ttf", "nope_two.ttf"])
+    with pytest.raises(RuntimeError):
+        _make(3)
+
+
 def test_degraded_plan_is_smaller_than_clean_plan():
     clean, _ = _make(9, floors=1)
     degraded, _ = _make(9, floors=1, degrade=True)
     assert degraded.size == (round(clean.width * 0.6), round(clean.height * 0.6))
+
+
+def test_thai_loose_equates_pairs_with_dropped_combining_marks():
+    assert thai_loose("ที่จอดรถ") == thai_loose("ทีจอดรถ")
+    assert thai_loose("แปลนชั้น 1") == thai_loose("แปลนชัน 1")
+
+
+def test_thai_loose_strips_whitespace_and_maps_thai_digits():
+    assert thai_loose("ห้อง นอน") == thai_loose("ห้องนอน")
+    assert thai_loose("ห้องนอน ๑") == thai_loose("ห้องนอน 1")
+
+
+@pytest.mark.parametrize("name, read", [
+    ("ที่จอดรถ", "ทีจอดรถ"),
+    ("ห้องน้ำ", "ห้องน้า"),
+    ("แปลนชั้น 1", "แปลนชัน 1"),
+])
+def test_loose_match_accepts_the_observed_ocr_misreads(name, read):
+    assert loose_match(name, read)
+
+
+def test_loose_match_rejects_a_different_room_number():
+    assert not loose_match("ห้องนอน 1", "ห้องนอน 2")
+
+
+def test_loose_match_accepts_substring_in_longer_line():
+    assert loose_match("ครัว", "ห้องครัว 2.00")
+
+
+def test_line_has_both_requires_first_number_first():
+    assert line_has_both([{"text": "14.30 x 10.40"}], "14.30", "10.40")
+    assert not line_has_both([{"text": "10.40 x 14.30"}], "14.30", "10.40")
 
 
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
@@ -136,18 +206,9 @@ def test_vertical_fixture_has_vertical_room_dims():
 
 def test_ocr_finds_floor_dimension_on_plain_fixture():
     pytest.importorskip("onnxruntime")
-    import plan_ocr
-
-    if not plan_ocr.OCR_DIR.exists():
-        pytest.skip("OCR model not downloaded (run fetch_ocr.py)")
+    if not plan_ocr.available():
+        pytest.skip("OCR model or onnxruntime missing (run fetch_ocr.py)")
     truth = json.loads((FIXTURES / "plain_truth.json").read_text(encoding="utf-8"))
     floor = truth["floor_sizes"][0]
     lines = plan_ocr.read_lines((FIXTURES / "plain.png").read_bytes())
-    assert any(
-        line_has_both(
-            [line],
-            f'{floor["width_m"]:.2f}',
-            f'{floor["length_m"]:.2f}',
-        )
-        for line in lines
-    )
+    assert line_has_both(lines, f'{floor["width_m"]:.2f}', f'{floor["length_m"]:.2f}')

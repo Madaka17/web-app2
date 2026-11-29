@@ -4,6 +4,9 @@ make_plan() draws a plan and returns (image, truth). The CLI writes a set of
 plans under ml/test_data/plans/<variant>/ (gitignored).
 
 Sizes are kept in whole centimetres so every dimension string is exact.
+Truth boxes ("bbox", "rect") are in full-resolution pixels, before any
+degradation. A label "collides" when it spills out of its room or overlaps
+another label. Collisions are a layout failure, separate from OCR failures.
 """
 import argparse
 import io
@@ -31,14 +34,15 @@ def _fmt(cm: int) -> str:
 
 
 def _pick_font(rng: random.Random, font_px: int):
-    name = rng.choice(FONT_FILES)
-    path = FONT_DIR / name
-    if not path.exists():
+    """Pick deterministically among the listed fonts that exist on this machine."""
+    existing = [name for name in FONT_FILES if (FONT_DIR / name).exists()]
+    if not existing:
         raise RuntimeError(
-            f"font {path} not found; make_test_plans needs Tahoma or Leelawadee "
-            "from C:/Windows/Fonts"
+            f"none of {FONT_FILES} found in {FONT_DIR}; make_test_plans needs "
+            "Tahoma or Leelawadee"
         )
-    return name, ImageFont.truetype(str(path), font_px)
+    name = rng.choice(existing)
+    return name, ImageFont.truetype(str(FONT_DIR / name), font_px)
 
 
 def _split_rooms(rng: random.Random, width_cm: int, length_cm: int, target: int):
@@ -65,7 +69,7 @@ def _split_rooms(rng: random.Random, width_cm: int, length_cm: int, target: int)
 
 
 def _draw_vertical(canvas, xy, text, font):
-    """Draw text rotated 90 degrees, centred on xy."""
+    """Draw text rotated 90 degrees, centred on xy. Returns the drawn bbox."""
     box = ImageDraw.Draw(canvas).textbbox((0, 0), text, font=font)
     tw, th = box[2] - box[0] + 4, box[3] - box[1] + 4
     mask = Image.new("L", (tw, th), 0)
@@ -75,6 +79,7 @@ def _draw_vertical(canvas, xy, text, font):
     x0 = int(xy[0] - rw / 2)
     y0 = int(xy[1] - rh / 2)
     canvas.paste((0, 0, 0), (x0, y0, x0 + rw, y0 + rh), mask)
+    return [x0, y0, x0 + rw, y0 + rh]
 
 
 def _degrade(img: Image.Image, seed: int) -> Image.Image:
@@ -88,6 +93,28 @@ def _degrade(img: Image.Image, seed: int) -> Image.Image:
     img = Image.fromarray(arr, "RGB")
     w, h = img.size
     return img.resize((round(w * 0.6), round(h * 0.6)), Image.Resampling.LANCZOS)
+
+
+def _inside(box, rect) -> bool:
+    return rect[0] <= box[0] and rect[1] <= box[1] and box[2] <= rect[2] and box[3] <= rect[3]
+
+
+def _overlaps(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _mark_collisions(labels, rooms) -> int:
+    """Set labels[i]["collides"]; return how many labels collide."""
+    for i, label in enumerate(labels):
+        collides = False
+        if label["room"] is not None and not _inside(label["bbox"], rooms[label["room"]]["rect"]):
+            collides = True
+        for j, other in enumerate(labels):
+            if j != i and _overlaps(label["bbox"], other["bbox"]):
+                collides = True
+                break
+        label["collides"] = collides
+    return sum(1 for label in labels if label["collides"])
 
 
 def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degrade: bool):
@@ -131,12 +158,16 @@ def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degr
 
         if floors == 2:
             heading = f"แปลนชั้น {floor_no}"
-            draw.text((fx0 + fw / 2, font_px * 0.8), heading, font=font, fill=(0, 0, 0), anchor="mm")
-            labels.append({"text": heading, "kind": "heading", "vertical": False})
+            pos = (fx0 + fw / 2, font_px * 0.8)
+            draw.text(pos, heading, font=font, fill=(0, 0, 0), anchor="mm")
+            labels.append({"text": heading, "kind": "heading", "vertical": False, "room": None,
+                           "bbox": _text_box(draw, pos, heading, font)})
 
         size_text = f"{_fmt(width_cm)} x {_fmt(length_cm)}"
-        draw.text((fx0 + fw / 2, dim_y), size_text, font=font, fill=(0, 0, 0), anchor="mm")
-        labels.append({"text": size_text, "kind": "floor_dim", "vertical": False})
+        pos = (fx0 + fw / 2, dim_y)
+        draw.text(pos, size_text, font=font, fill=(0, 0, 0), anchor="mm")
+        labels.append({"text": size_text, "kind": "floor_dim", "vertical": False, "room": None,
+                       "bbox": _text_box(draw, pos, size_text, font)})
         floor_sizes.append({"floor": floor_no, "width_m": width_cm / 100, "length_m": length_cm / 100})
 
         draw.rectangle([fx0, fy0, fx0 + fw, fy0 + fl], outline=(0, 0, 0), width=WALL_PX)
@@ -147,22 +178,31 @@ def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degr
             px1 = px0 + rw * px_per_cm
             py1 = py0 + rh * px_per_cm
             draw.rectangle([px0, py0, px1, py1], outline=(0, 0, 0), width=WALL_PX)
-            cx = (px0 + px1) / 2
-            cy = (py0 + py1) / 2
-            dim_text = f"{_fmt(rw)} x {_fmt(rh)}"
-            draw.text((cx, cy - font_px * 0.7), name, font=font, fill=(0, 0, 0), anchor="mm")
-            labels.append({"text": name, "kind": "room_name", "vertical": False})
-            if vertical_dims:
-                # Rotated dims sit to the right of the name so the two do not collide.
-                name_w = draw.textlength(name, font=font)
-                _draw_vertical(img, (cx + name_w / 2 + font_px, cy), dim_text, font)
-            else:
-                draw.text((cx, cy + font_px * 0.7), dim_text, font=font, fill=(0, 0, 0), anchor="mm")
-            labels.append({"text": dim_text, "kind": "room_dim", "vertical": vertical_dims})
+            room_index = len(rooms_out)
             rooms_out.append({
                 "floor": floor_no, "name": name,
                 "width_m": rw / 100, "length_m": rh / 100,
+                "rect": [round(px0), round(py0), round(px1), round(py1)],
             })
+            cx = (px0 + px1) / 2
+            cy = (py0 + py1) / 2
+            dim_text = f"{_fmt(rw)} x {_fmt(rh)}"
+            name_pos = (cx, cy - font_px * 0.7)
+            draw.text(name_pos, name, font=font, fill=(0, 0, 0), anchor="mm")
+            labels.append({"text": name, "kind": "room_name", "vertical": False, "room": room_index,
+                           "bbox": _text_box(draw, name_pos, name, font)})
+            if vertical_dims:
+                # Rotated dims sit to the right of the name so the two do not collide on purpose.
+                name_w = draw.textlength(name, font=font)
+                box = _draw_vertical(img, (cx + name_w / 2 + font_px, cy), dim_text, font)
+            else:
+                dim_pos = (cx, cy + font_px * 0.7)
+                draw.text(dim_pos, dim_text, font=font, fill=(0, 0, 0), anchor="mm")
+                box = _text_box(draw, dim_pos, dim_text, font)
+            labels.append({"text": dim_text, "kind": "room_dim", "vertical": vertical_dims,
+                           "room": room_index, "bbox": box})
+
+    layout_collisions = _mark_collisions(labels, rooms_out)
 
     if degrade:
         img = _degrade(img, seed)
@@ -177,8 +217,13 @@ def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degr
         "floor_sizes": floor_sizes,
         "rooms": rooms_out,
         "labels": labels,
+        "layout_collisions": layout_collisions,
     }
     return img, truth
+
+
+def _text_box(draw, pos, text, font):
+    return [round(v) for v in draw.textbbox(pos, text, font=font, anchor="mm")]
 
 
 VARIANTS = [

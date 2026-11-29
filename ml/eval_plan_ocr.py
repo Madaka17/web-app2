@@ -2,12 +2,15 @@
 
 For each of 8 variants (vertical room dims x font 14/22 px x clean/degraded),
 renders n plans with known answers, runs plan_ocr.read_lines on each and
-reports how often the truth labels are read.
+reports how often the truth labels are read. Layout collisions (labels that
+spill out of their room or overlap another label) are counted separately, so
+layout failures are not mistaken for OCR failures.
 
 Usage: python eval_plan_ocr.py [--n 40] [--live K]
   --live K is reserved for Task 4 (AI-only vs AI+OCR comparison, K <= 3).
 """
 import argparse
+import io
 import json
 import re
 import statistics
@@ -17,6 +20,7 @@ from pathlib import Path
 
 import make_test_plans as mtp
 import plan_ocr
+from plan_text import loose_match
 
 RESULTS_PATH = Path(__file__).resolve().parent / "train_logs" / "plan_ocr_eval.json"
 LIVE_CAP = 3
@@ -34,11 +38,12 @@ def _norm_dims(text: str) -> str:
 
 
 def line_has_both(lines, a: str, b: str) -> bool:
-    """True if some OCR line contains both numbers a and b (after normalising)."""
+    """True if some OCR line contains a and then b, in that order."""
     for line in lines:
         numbers = NUMBER.findall(_norm_dims(line["text"]))
-        if a in numbers and b in numbers:
-            return True
+        for i, value in enumerate(numbers):
+            if value == a and b in numbers[i + 1:]:
+                return True
     return False
 
 
@@ -54,8 +59,14 @@ def line_has_high_conf_dim(lines, a: str, b: str) -> bool:
 
 
 def line_has_name(lines, name: str) -> bool:
+    """Strict: exact match after whitespace removal."""
     target = "".join(name.split())
     return any("".join(line["text"].split()) == target for line in lines)
+
+
+def line_has_name_loose(lines, name: str) -> bool:
+    """Tolerant: see plan_text.loose_match (Thai marks dropped, substring or similar)."""
+    return any(loose_match(name, line["text"]) for line in lines)
 
 
 def _rate(hits: int, total: int) -> float:
@@ -63,8 +74,6 @@ def _rate(hits: int, total: int) -> float:
 
 
 def _png_bytes(img) -> bytes:
-    import io
-
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -72,12 +81,15 @@ def _png_bytes(img) -> bytes:
 
 def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
     floor_total = floor_hits = hi_hits = 0
-    room_total = room_hits = name_total = name_hits = 0
+    room_total = room_hits = 0
+    name_total = name_strict = name_loose = 0
+    collisions = 0
     seconds = []
     for seed in range(n):
         floors = 1 + seed % 2
         img, truth = mtp.make_plan(seed, floors=floors, vertical_dims=vertical,
                                    font_px=font_px, degrade=degrade)
+        collisions += truth["layout_collisions"]
         data = _png_bytes(img)
         start = time.perf_counter()
         lines = plan_ocr.read_lines(data)
@@ -93,7 +105,8 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
             room_total += 1
             room_hits += line_has_both(lines, a, b)
             name_total += 1
-            name_hits += line_has_name(lines, room["name"])
+            name_strict += line_has_name(lines, room["name"])
+            name_loose += line_has_name_loose(lines, room["name"])
 
     return {
         "vertical_dims": vertical,
@@ -103,19 +116,23 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
         "floor_dim_read": _rate(floor_hits, floor_total),
         "floor_dim_hiconf": _rate(hi_hits, floor_total),
         "room_dim_read": _rate(room_hits, room_total),
-        "room_name_read": _rate(name_hits, name_total),
+        "room_name_strict": _rate(name_strict, name_total),
+        "room_name_tolerant": _rate(name_loose, name_total),
+        "layout_collisions": collisions,
         "s_per_img": statistics.fmean(seconds) if seconds else 0.0,
     }
 
 
 def print_table(rows):
-    header = f'{"variant":<22}{"floor_dim%":>11}{"hiconf%":>9}{"room_dim%":>11}{"room_name%":>12}{"s/img":>8}'
+    header = (f'{"variant":<22}{"floor_dim%":>11}{"hiconf%":>9}{"room_dim%":>11}'
+              f'{"name_strict%":>14}{"name_tol%":>11}{"collide":>9}{"s/img":>8}')
     print(header)
     print("-" * len(header))
     for r in rows:
         name = mtp.variant_name(r["vertical_dims"], r["font_px"], r["degrade"])
         print(f'{name:<22}{100 * r["floor_dim_read"]:>10.1f}%{100 * r["floor_dim_hiconf"]:>8.1f}%'
-              f'{100 * r["room_dim_read"]:>10.1f}%{100 * r["room_name_read"]:>11.1f}%'
+              f'{100 * r["room_dim_read"]:>10.1f}%{100 * r["room_name_strict"]:>13.1f}%'
+              f'{100 * r["room_name_tolerant"]:>10.1f}%{r["layout_collisions"]:>9d}'
               f'{r["s_per_img"]:>8.2f}')
 
 

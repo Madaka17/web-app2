@@ -17,40 +17,93 @@
    "floor": 1,
    "name": "ระเบียง",
    "width_m": 2.96,
-   "length_m": 13.82
+   "length_m": 13.82,
+   "rect": [
+    40,
+    53,
+    192,
+    763
+   ]
   },
   {
    "floor": 1,
    "name": "ที่จอดรถ",
    "width_m": 11.25,
-   "length_m": 13.82
+   "length_m": 13.82,
+   "rect": [
+    192,
+    53,
+    770,
+    763
+   ]
   }
  ],
  "labels": [
   {
    "text": "14.21 x 13.82",
    "kind": "floor_dim",
-   "vertical": false
+   "vertical": false,
+   "room": null,
+   "bbox": [
+    329,
+    19,
+    480,
+    35
+   ],
+   "collides": false
   },
   {
    "text": "ระเบียง",
    "kind": "room_name",
-   "vertical": false
+   "vertical": false,
+   "room": 0,
+   "bbox": [
+    80,
+    384,
+    152,
+    402
+   ],
+   "collides": false
   },
   {
    "text": "2.96 x 13.82",
    "kind": "room_dim",
-   "vertical": false
+   "vertical": false,
+   "room": 0,
+   "bbox": [
+    47,
+    417,
+    184,
+    433
+   ],
+   "collides": false
   },
   {
    "text": "ที่จอดรถ",
    "kind": "room_name",
-   "vertical": false
+   "vertical": false,
+   "room": 1,
+   "bbox": [
+    438,
+    384,
+    524,
+    402
+   ],
+   "collides": false
   },
   {
    "text": "11.25 x 13.82",
    "kind": "room_dim",
-   "vertical": false
+   "vertical": false,
+   "room": 1,
+   "bbox": [
+    405,
+    417,
+    556,
+    433
+   ],
+   "collides": false
   }
- ]
+ ],
+ "layout_collisions": 0
 }
