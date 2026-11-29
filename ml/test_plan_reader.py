@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import atexit
 import base64
+import copy
 import http.client
 import io
 import json
+import math
 import shutil
 import tempfile
 import threading
@@ -18,8 +20,12 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
+import plan_ocr
 import plan_reader as pr
 from plan_reader import PlanError, PlanJobs, clean, decode_image, parse, read_plan
+from plan_reader import apply_hints, hint_text, ocr_hints, parse_raw
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 GOOD = {
@@ -340,6 +346,266 @@ def test_jobs_cache_keeps_newest(tmp_path=None):
         assert calls == []
         wait(jobs, jobs.submit(b"img-0", "image/png", "1.1.1.1")["job_id"])
         assert len(calls) == 1
+
+
+# ---- OCR hints -------------------------------------------------------------
+
+FIXTURES = Path(__file__).resolve().parent / "test_data" / "plans_fixture"
+
+
+def line(text, conf=0.95):
+    return {"text": text, "confidence": conf, "box": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+
+def hints_for(*sizes, lines=5):
+    """Hints with the given (width, length) floor sizes, already in area order."""
+    return {"floor_sizes": [{"width_m": w, "length_m": l, "confidence": 0.95} for w, l in sizes],
+            "dims": [], "labels": [], "ocr_lines": lines}
+
+
+def room(w, l, floor=None):
+    r = {"name": "ห้อง", "type": "other", "width_m": w, "length_m": l}
+    if floor is not None:
+        r["floor"] = floor
+    return r
+
+
+def ai(floors=1, sizes=(), rooms=()):
+    """A raw model answer with the given floor sizes given as (floor, width, length)."""
+    return {"floors": floors, "doors": 0, "windows": 0, "exterior_wall_m": 0, "interior_wall_m": 0,
+            "floor_sizes": [{"floor": f, "width_m": w, "length_m": l} for f, w, l in sizes],
+            "rooms": list(rooms)}
+
+
+def floor_total(raw, floor):
+    """Area of the raw rooms on one floor, before clean()."""
+    return sum(r["width_m"] * r["length_m"] for r in raw["rooms"] if r.get("floor") == floor)
+
+
+def room_area(cleaned):
+    return sum(r["width_m"] * r["length_m"] for r in cleaned["rooms"])
+
+
+def test_parse_raw_returns_the_unclean_dict():
+    assert parse_raw(json.dumps(GOOD)) == GOOD
+    assert parse(json.dumps(GOOD)) == clean(parse_raw(json.dumps(GOOD)))
+    raises("unreadable", parse_raw, "ไม่มี json")
+
+
+def test_ocr_hints_parses_dim_variants():
+    hints = ocr_hints([line("14.30 x 10.40"), line("14,30x10,40"), line("14.30 × 10.40 ม.")])
+    assert [(f["width_m"], f["length_m"]) for f in hints["floor_sizes"]] == [(14.3, 10.4)] * 3
+    assert hints["ocr_lines"] == 3
+
+
+def test_ocr_hints_floor_sizes_need_confidence_and_range():
+    hints = ocr_hints([line("14.30 x 10.40", 0.89), line("2.00 x 10.00"),
+                       line("61.00 x 10.00"), line("14.30 x 10.40", 0.90)])
+    assert hints["floor_sizes"] == [{"width_m": 14.3, "length_m": 10.4, "confidence": 0.9}]
+    assert {d["text"] for d in hints["dims"]} == {"14.30 x 10.40", "2.00 x 10.00", "61.00 x 10.00"}
+
+
+def test_ocr_hints_sorts_by_area_and_ignores_noise():
+    hints = ocr_hints([line("3.00 x 4.00"), line("14.30 x 10.40"), line("8.00 x 9.00"),
+                       line("14.30 x"), line("abc")])
+    assert [(f["width_m"], f["length_m"]) for f in hints["floor_sizes"]] == [(14.3, 10.4), (8.0, 9.0), (3.0, 4.0)]
+    assert ocr_hints([]) == {"floor_sizes": [], "dims": [], "labels": [], "ocr_lines": 0}
+
+
+def test_ocr_hints_labels_are_thai_at_0_8_and_capped_at_40():
+    lines = [line("ห้องนอน 1", 0.8), line("ห้องน้ำ", 0.79), line("14.30 x 10.40 ม.", 0.99), line("12", 0.99)]
+    lines += [line(f"ห้อง {i}", 0.95) for i in range(50)]
+    labels = [x["text"] for x in ocr_hints(lines)["labels"]]
+    assert labels[0] == "ห้องนอน 1"
+    assert "ห้องน้ำ" not in labels and "12" not in labels
+    assert len(labels) == 40
+
+
+def test_hint_text_empty_without_hints():
+    assert hint_text(ocr_hints([])) == ""
+    assert hint_text({"floor_sizes": [], "dims": [], "labels": [], "ocr_lines": 3}) == ""
+
+
+def test_hint_text_has_the_header_and_confidence_prefix():
+    text = hint_text(ocr_hints([line("14.30 x 10.40", 0.97), line("ห้องนอน 1", 0.9)]))
+    assert text.startswith("ข้อความที่อ่านได้จากแปลนด้วย OCR (เชื่อถือตัวเลขเหล่านี้มากกว่าการกะด้วยตา)")
+    assert "[0.97] 14.30 x 10.40" in text and "[0.90] ห้องนอน 1" in text
+
+
+def test_hint_text_caps_dims_labels_and_length():
+    dims = [line(f"{i % 10 + 3}.00 x 4.00", 0.5) for i in range(30)]
+    labels = [line(f"ห้อง {i}", 0.95) for i in range(60)]
+    text = hint_text(ocr_hints(dims + labels))
+    assert text.count("[0.50]") == 15 and text.count("[0.95]") == 40
+    long = [line("ห้องนอน" + "ก" * 150, 0.95) for _ in range(40)]
+    text = hint_text(ocr_hints(long))
+    assert len(text) <= 2000 and text.startswith("ข้อความที่อ่านได้")
+
+
+def test_apply_hints_overrides_and_rescales_up():
+    raw = ai(sizes=[(1, 10, 10)], rooms=[room(3, 3, 1), room(3, 3, 1)])
+    before = copy.deepcopy(raw)
+    out, sources = apply_hints(raw, hints_for((14.3, 10.4)))
+    assert raw == before  # input is not mutated
+    assert sources == {"floor_sizes": "ocr", "ocr_lines": 5}
+    assert out["floor_sizes"] == [{"floor": 1, "width_m": 14.3, "length_m": 10.4}]
+    assert floor_total(out, 1) == pytest.approx(148.72, rel=0.01)
+    # clean() must not scale the overridden floor a second time.
+    assert room_area(clean(out)) == pytest.approx(148.72, rel=0.01)
+
+
+def test_apply_hints_overrides_and_rescales_down():
+    raw = ai(sizes=[(1, 10, 10)], rooms=[room(9, 5, 1), room(9, 5, 1)])
+    out, sources = apply_hints(raw, hints_for((8.0, 9.0)))
+    assert sources["floor_sizes"] == "ocr"
+    assert floor_total(out, 1) == pytest.approx(72, rel=0.01)
+
+
+def test_apply_hints_leaves_rooms_alone_within_15_percent():
+    raw = ai(sizes=[(1, 10, 10)], rooms=[room(10, 10, 1)])
+    out, sources = apply_hints(raw, hints_for((11.0, 10.0)))
+    assert sources["floor_sizes"] == "ocr"
+    assert out["rooms"][0]["width_m"] == 10
+
+
+def test_apply_hints_ignores_ratio_outside_0_4_to_2_5():
+    raw = ai(sizes=[(1, 10, 10)], rooms=[room(3, 3, 1)])
+    for size in [(30.0, 10.0), (3.0, 10.0)]:  # ratio 3.0 and 0.3
+        out, sources = apply_hints(raw, hints_for(size))
+        assert out == raw and sources["floor_sizes"] == "ai"
+    # The bounds themselves are accepted.
+    _, sources = apply_hints(raw, hints_for((25.0, 10.0)))  # ratio 2.5
+    assert sources["floor_sizes"] == "ocr"
+
+
+def test_apply_hints_matches_two_floors_by_area_rank():
+    # Floor 2 is the bigger one, so the larger OCR size must go to floor 2, not floor 1.
+    raw = ai(floors=2, sizes=[(1, 5, 10), (2, 10, 10)],
+             rooms=[room(2, 5, 1), room(2, 5, 1), room(4, 5, 2), room(4, 5, 2)])
+    out, sources = apply_hints(raw, hints_for((14.3, 10.4), (6.0, 8.0)))
+    assert sources["floor_sizes"] == "ocr"
+    assert floor_total(out, 2) == pytest.approx(148.72, rel=0.01)
+    assert floor_total(out, 1) == pytest.approx(48, rel=0.01)
+    assert {"floor": 2, "width_m": 14.3, "length_m": 10.4} in out["floor_sizes"]
+    assert {"floor": 1, "width_m": 6.0, "length_m": 8.0} in out["floor_sizes"]
+
+
+def test_apply_hints_without_ai_floor_sizes_uses_ocr_in_rank_order():
+    raw = ai(floors=1, rooms=[room(3, 3), room(3, 3)])  # rooms without a floor value
+    out, sources = apply_hints(raw, hints_for((14.3, 10.4)))
+    assert sources["floor_sizes"] == "ocr"
+    assert out["floor_sizes"] == [{"floor": 1, "width_m": 14.3, "length_m": 10.4}]
+    assert room_area(clean(out)) == pytest.approx(148.72, rel=0.01)
+
+
+def test_apply_hints_without_ai_floor_sizes_needs_matching_floor_count():
+    hints = hints_for((14.3, 10.4), (6.0, 8.0))
+    _, sources = apply_hints(ai(floors=1, rooms=[room(3, 3)]), hints)
+    assert sources["floor_sizes"] == "ai"  # two sizes, one floor reported
+    out, sources = apply_hints(ai(floors=2, rooms=[room(3, 3, 1), room(3, 3, 2)]), hints)
+    assert sources["floor_sizes"] == "ocr"
+    assert {"floor": 1, "width_m": 14.3, "length_m": 10.4} in out["floor_sizes"]
+    assert {"floor": 2, "width_m": 6.0, "length_m": 8.0} in out["floor_sizes"]
+
+
+def test_apply_hints_floorless_rooms_count_as_floor_1_only_for_one_floor_houses():
+    raw = ai(floors=2, rooms=[room(3, 3)])  # no floor value, two-floor house
+    out, _ = apply_hints(raw, hints_for((14.3, 10.4)))
+    assert out["rooms"][0]["width_m"] == 3
+
+
+def _read_ocr(ocr, answer=GOOD):
+    with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
+            mock.patch("urllib.request.urlopen", return_value=reply(json.dumps(answer))) as call:
+        result = read_plan(PNG, "image/png", ocr=ocr)
+    return result, call
+
+
+def _sent_prompt(call) -> str:
+    return json.loads(call.call_args[0][0].data)["messages"][0]["content"][0]["text"]
+
+
+def test_read_plan_with_raising_ocr_gives_the_ai_only_result():
+    def boom(image):
+        raise RuntimeError("engine broke")
+
+    with mock.patch.object(pr.log, "warning") as warn:
+        result, call = _read_ocr(boom)
+    assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "error"}
+    assert {k: v for k, v in result.items() if k != "sources"} == clean(GOOD)
+    assert _sent_prompt(call) == pr.PROMPT
+    assert warn.call_count == 1
+
+
+def test_read_plan_puts_the_hint_paragraph_in_the_request():
+    lines = [line("14.30 x 10.40", 0.97), line("ห้องนอน 1", 0.95)]
+    result, call = _read_ocr(lambda image: lines)
+    text = _sent_prompt(call)
+    assert text == pr.PROMPT + "\n\n" + hint_text(ocr_hints(lines))
+    assert "[0.97] 14.30 x 10.40" in text and "ห้องนอน 1" in text
+    assert result["sources"] == {"floor_sizes": "ocr", "ocr_lines": 2, "ocr": "ok"}
+
+
+def test_read_plan_with_no_lines_sends_the_plain_prompt():
+    result, call = _read_ocr(lambda image: [])
+    assert _sent_prompt(call) == pr.PROMPT
+    assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "ok"}
+
+
+def test_read_plan_drops_ocr_hints_past_the_time_budget():
+    with mock.patch.object(pr, "OCR_TIMEOUT_S", -1):
+        result, call = _read_ocr(lambda image: [line("14.30 x 10.40")])
+    assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "timeout"}
+    assert _sent_prompt(call) == pr.PROMPT
+
+
+def test_read_plan_default_ocr_is_skipped_when_unavailable():
+    def must_not_run(image):
+        raise AssertionError("OCR ran although it is unavailable")
+
+    with mock.patch.object(plan_ocr, "available", return_value=False), \
+            mock.patch.object(plan_ocr, "read_lines", side_effect=must_not_run):
+        result, call = _read_ocr(None)
+    assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "unavailable"}
+    assert _sent_prompt(call) == pr.PROMPT
+
+
+def test_read_plan_default_ocr_uses_plan_ocr_when_available():
+    with mock.patch.object(plan_ocr, "available", return_value=True), \
+            mock.patch.object(plan_ocr, "read_lines", return_value=[line("14.30 x 10.40")]) as read:
+        result, _ = _read_ocr(None)
+    read.assert_called_once_with(PNG)
+    assert result["sources"] == {"floor_sizes": "ocr", "ocr_lines": 1, "ocr": "ok"}
+
+
+def test_cache_version_is_2_for_the_new_prompt():
+    assert pr.CACHE_VERSION == 2
+
+
+def test_end_to_end_real_ocr_fixes_a_floor_40_percent_too_small():
+    if not plan_ocr.available():
+        pytest.skip("OCR model or onnxruntime missing")
+    # Ground truth comes from the committed plain_truth.json. The output has no
+    # floor_sizes field, so the check uses the room total: the fake AI's rooms
+    # cover the whole floor, so once the OCR size overrides the floor, the room
+    # total should equal the true floor area.
+    truth = json.loads((FIXTURES / "plain_truth.json").read_text(encoding="utf-8"))
+    image = (FIXTURES / "plain.png").read_bytes()
+    true_area = sum(f["width_m"] * f["length_m"] for f in truth["floor_sizes"])
+    k = math.sqrt(0.6)  # AI area is 60% of the truth: 40% too small
+    answer = {
+        "floors": 1, "doors": 0, "windows": 0, "exterior_wall_m": 0, "interior_wall_m": 0,
+        "floor_sizes": [{"floor": f["floor"], "width_m": f["width_m"] * k, "length_m": f["length_m"] * k}
+                        for f in truth["floor_sizes"]],
+        "rooms": [{"floor": r["floor"], "name": r["name"], "type": "other",
+                   "width_m": r["width_m"] * k, "length_m": r["length_m"] * k} for r in truth["rooms"]],
+    }
+    with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
+            mock.patch("urllib.request.urlopen", return_value=reply(json.dumps(answer))):
+        result = read_plan(image, "image/png")
+    assert result["sources"]["ocr"] == "ok"
+    assert result["sources"]["floor_sizes"] == "ocr"
+    assert room_area(result) == pytest.approx(true_area, rel=0.02)
 
 
 if __name__ == "__main__":

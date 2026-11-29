@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import copy
 import hashlib
 import http.client
 import json
@@ -35,6 +36,8 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import plan_ocr
 
 log = logging.getLogger(__name__)
 
@@ -56,13 +59,30 @@ ROOM_TYPES = ("living", "bedroom", "kitchen", "bathroom", "other")
 SCALE_BELOW = 0.7
 SCALE_TO = 0.85
 
+# OCR hints. OCR runs before the model call; over OCR_TIMEOUT_S its hints are dropped.
+OCR_TIMEOUT_S = 5.0
+OCR_FLOOR_CONF = 0.90
+OCR_LABEL_CONF = 0.80
+OCR_SIDE_RANGE = (3.0, 60.0)
+# An OCR floor size replaces an AI floor only if OCR area / AI area is in this range.
+OCR_RATIO = (0.4, 2.5)
+# Rooms on an overridden floor are rescaled only when their total is off by more than this.
+RESCALE_TOLERANCE = 0.15
+_DIM_RE = re.compile(r"^\s*(\d{1,2}[.,]\d{1,2})\s*[xX×*]\s*(\d{1,2}[.,]\d{1,2})\s*(ม\.?|m\.?)?\s*$")
+_THAI_RE = re.compile(r"[฀-๿]")
+HINT_HEADER = "ข้อความที่อ่านได้จากแปลนด้วย OCR (เชื่อถือตัวเลขเหล่านี้มากกว่าการกะด้วยตา):"
+HINT_MAX_CHARS = 2000
+HINT_MAX_DIMS = 15
+HINT_MAX_LABELS = 40
+_ocr_warned = False  # the "OCR unavailable" warning is logged once per process
+
 PER_IP_PER_DAY = 5
 PER_DAY = 200  # about $4 at ~$0.02 a read, under the account's $5 budget
 MAX_PENDING = 10
 CACHE_SIZE = 200
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
@@ -182,15 +202,140 @@ def clean(raw: dict) -> dict:
     }
 
 
-def parse(text: str) -> dict:
-    """First {...} block in the reply, cleaned. Prose around it is ignored."""
+def parse_raw(text: str) -> dict:
+    """First {...} block in the reply, as the model wrote it. Prose around it is ignored."""
     m = re.search(r"\{.*\}", text or "", re.S)
     if not m:
         raise PlanError("unreadable")
     try:
-        return clean(json.loads(m.group(0)))
+        raw = json.loads(m.group(0))
     except json.JSONDecodeError:
         raise PlanError("unreadable")
+    if not isinstance(raw, dict):
+        raise PlanError("unreadable")
+    return raw
+
+
+def parse(text: str) -> dict:
+    """First {...} block in the reply, cleaned. Prose around it is ignored."""
+    return clean(parse_raw(text))
+
+
+def ocr_hints(lines: list[dict]) -> dict:
+    """Floor sizes, other W x L dims and Thai labels from OCR lines.
+
+    floor_sizes: confidence >= OCR_FLOOR_CONF and both sides in OCR_SIDE_RANGE, largest area first.
+    dims: every other W x L line, at any confidence, so the model can weigh it.
+    labels: Thai lines with confidence >= OCR_LABEL_CONF, at most HINT_MAX_LABELS.
+    """
+    floor_sizes, dims, labels = [], [], []
+    lo, hi = OCR_SIDE_RANGE
+    for ln in lines:
+        text = str(ln.get("text", ""))
+        conf = float(ln.get("confidence", 0.0))
+        m = _DIM_RE.match(text)
+        if m:
+            w = float(m.group(1).replace(",", "."))
+            length = float(m.group(2).replace(",", "."))
+            if conf >= OCR_FLOOR_CONF and lo <= w <= hi and lo <= length <= hi:
+                floor_sizes.append({"width_m": w, "length_m": length, "confidence": conf})
+            else:
+                dims.append({"text": f"{w:.2f} x {length:.2f}", "confidence": conf})
+        elif _THAI_RE.search(text) and conf >= OCR_LABEL_CONF and len(labels) < HINT_MAX_LABELS:
+            labels.append({"text": text.strip(), "confidence": conf})
+    floor_sizes.sort(key=lambda f: f["width_m"] * f["length_m"], reverse=True)
+    return {"floor_sizes": floor_sizes, "dims": dims, "labels": labels, "ocr_lines": len(lines)}
+
+
+def hint_text(hints: dict) -> str:
+    """The Thai paragraph appended to PROMPT, or "" when there is nothing to say.
+
+    Items are added in order until the paragraph would pass HINT_MAX_CHARS.
+    """
+    sections = [
+        ("ขนาดชั้น", [f"[{f['confidence']:.2f}] {f['width_m']:.2f} x {f['length_m']:.2f}"
+                    for f in hints["floor_sizes"]]),
+        ("ขนาดอื่น", [f"[{d['confidence']:.2f}] {d['text']}" for d in hints["dims"][:HINT_MAX_DIMS]]),
+        ("ข้อความ", [f"[{t['confidence']:.2f}] {t['text']}" for t in hints["labels"][:HINT_MAX_LABELS]]),
+    ]
+    if not any(items for _, items in sections):
+        return ""
+    kept = {label: [] for label, _ in sections}
+
+    def render() -> str:
+        parts = [f"{label}: " + "; ".join(kept[label]) + "." for label, _ in sections if kept[label]]
+        return " ".join([HINT_HEADER] + parts)
+
+    for label, items in sections:
+        for item in items:
+            kept[label].append(item)
+            if len(render()) > HINT_MAX_CHARS:
+                kept[label].pop()
+                return render()
+    return render()
+
+
+def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
+    """Apply OCR floor sizes to the model's raw answer, before clean(). Returns (raw, sources).
+
+    The input is not mutated. Matching: AI floors and OCR sizes are both sorted by
+    area and paired by rank. A pair is overridden only if the OCR/AI area ratio is
+    in OCR_RATIO. With no AI floor_sizes, OCR sizes become floors 1..n when the
+    model reported n floors, or when there is one OCR size; the ratio is not
+    checked then, because there is no AI area to compare with.
+
+    Rooms on an overridden floor are rescaled to the OCR area when their total is
+    off by more than RESCALE_TOLERANCE, up or down. clean() is unchanged. After an
+    override the floor's room total is either exact or within 15% of the OCR area,
+    which is above clean()'s SCALE_BELOW (0.7), so clean() does not scale that
+    floor a second time.
+    """
+    out = copy.deepcopy(raw)
+    sources = {"floor_sizes": "ai", "ocr_lines": hints.get("ocr_lines", 0)}
+    ocr_sizes = hints.get("floor_sizes") or []
+    if not ocr_sizes or not isinstance(raw, dict):
+        return out, sources
+    floors = int(_num(raw.get("floors"), 1, 5, 1))
+    rooms = out.get("rooms") if isinstance(out.get("rooms"), list) else []
+    rooms = [r for r in rooms[:30] if isinstance(r, dict)]  # clean() reads at most 30
+
+    def room_floor(r):
+        f = int(_num(r.get("floor"), 1, 5, 0)) or None
+        return f if f is not None else (1 if floors == 1 else None)
+
+    pairs = []  # (floor, OCR size, AI area or None when the AI gave no floor sizes)
+    ai_areas = sorted(_floor_areas(raw).items(), key=lambda kv: kv[1], reverse=True)
+    if ai_areas:
+        pairs = [(floor, size, area) for (floor, area), size in zip(ai_areas, ocr_sizes)]
+    elif len(ocr_sizes) == 1 or len(ocr_sizes) == floors:
+        pairs = [(i + 1, size, None) for i, size in enumerate(ocr_sizes)]
+
+    overrides = {}  # floor -> OCR size
+    for floor, size, ai_area in pairs:
+        ocr_area = size["width_m"] * size["length_m"]
+        if ai_area is not None and not (OCR_RATIO[0] <= ocr_area / ai_area <= OCR_RATIO[1]):
+            continue
+        overrides[floor] = size
+    if not overrides:
+        return out, sources
+
+    kept = [s for s in (out.get("floor_sizes") if isinstance(out.get("floor_sizes"), list) else [])
+            if not (isinstance(s, dict) and int(_num(s.get("floor"), 1, 5, 0)) in overrides)]
+    out["floor_sizes"] = kept + [
+        {"floor": f, "width_m": s["width_m"], "length_m": s["length_m"]} for f, s in overrides.items()
+    ]
+    for floor, size in overrides.items():
+        ocr_area = size["width_m"] * size["length_m"]
+        on_floor = [r for r in rooms if room_floor(r) == floor]
+        total = sum(_num(r.get("width_m"), 0.5, 30, 0.5) * _num(r.get("length_m"), 0.5, 30, 0.5)
+                    for r in on_floor)
+        if on_floor and abs(total / ocr_area - 1) > RESCALE_TOLERANCE:
+            k = math.sqrt(ocr_area / total)
+            for r in on_floor:
+                r["width_m"] = _num(r.get("width_m"), 0.5, 30, 0.5) * k
+                r["length_m"] = _num(r.get("length_m"), 0.5, 30, 0.5) * k
+    sources["floor_sizes"] = "ocr"
+    return out, sources
 
 
 def _expire(resp, expired: threading.Event) -> None:
@@ -204,11 +349,42 @@ def _expire(resp, expired: threading.Event) -> None:
         pass
 
 
-def read_plan(image: bytes, mime: str) -> dict:
-    """One streamed model call. Never retried: a failed call may still be billed."""
+def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str]:
+    """(hints, status) with status ok | unavailable | error | timeout. Never raises.
+
+    ocr=None uses plan_ocr.read_lines when plan_ocr.available(). Any failure, or
+    OCR taking longer than OCR_TIMEOUT_S, gives empty hints.
+    """
+    global _ocr_warned
+    empty = ocr_hints([])
+    if ocr is None:
+        if not plan_ocr.available():
+            if not _ocr_warned:
+                _ocr_warned = True
+                log.warning("plan OCR unavailable; reading with AI only")
+            return empty, "unavailable"
+        ocr = plan_ocr.read_lines
+    start = time.monotonic()
+    try:
+        hints = ocr_hints(ocr(image))
+    except Exception as e:
+        log.warning("plan OCR failed; reading with AI only: %s", e)
+        return empty, "error"
+    elapsed = time.monotonic() - start
+    if elapsed > OCR_TIMEOUT_S:
+        log.warning("plan OCR took %.1fs (budget %.1fs); reading with AI only", elapsed, OCR_TIMEOUT_S)
+        return empty, "timeout"
+    return hints, "ok"
+
+
+def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
+    """One streamed model call, after OCR hints. Never retried: a failed call may still be billed."""
     key = os.environ.get("TOKENME_API_KEY", "").strip()
     if not key:
         raise PlanError("config")
+    hints, ocr_status = _ocr_hints_for(image, ocr)
+    paragraph = hint_text(hints)
+    prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
     b64 = base64.b64encode(image).decode()
     body = json.dumps({
         "model": MODEL,
@@ -218,7 +394,7 @@ def read_plan(image: bytes, mime: str) -> dict:
         # With thinking on, the model spent all 20k tokens reasoning and answered nothing.
         "chat_template_kwargs": {"thinking": False},
         "messages": [{"role": "user", "content": [
-            {"type": "text", "text": PROMPT},
+            {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
         ]}],
     }).encode()
@@ -296,7 +472,11 @@ def read_plan(image: bytes, mime: str) -> dict:
                     time.monotonic() - start, finish_reason, data_lines)
     else:
         log.info("plan read: ok in %.0fs, %d chars", time.monotonic() - start, len(text))
-    return parse(text)  # empty text raises PlanError("unreadable")
+    raw = parse_raw(text)  # empty text raises PlanError("unreadable")
+    raw, sources = apply_hints(raw, hints)
+    result = clean(raw)
+    result["sources"] = {**sources, "ocr": ocr_status}
+    return result
 
 
 class PlanJobs:
