@@ -613,14 +613,22 @@ vertical room dimensions, 14 and 22 px fonts.
 
 | variant | floor dim | floor dim ≥0.90 | room dim | name strict (all) | name strict (mark-free) | name tolerant | label collisions | s/img |
 |---|---|---|---|---|---|---|---|---|
-| horizontal, 14px, clean | 100.0 | 90.0 | 97.0 | 64.4 | 96.2 | 99.0 | 0 | 1.21 |
-| horizontal, 14px, degraded | 93.3 | 56.7 | 84.2 | 41.6 | 55.8 | 71.3 | 0 | 1.09 |
-| horizontal, 22px, clean | 100.0 | 86.7 | 88.1 | 66.3 | 100.0 | 98.0 | 9 | 1.12 |
-| horizontal, 22px, degraded | 93.3 | 93.3 | 89.1 | 66.3 | 100.0 | 95.0 | 9 | 1.09 |
-| vertical, 14px, clean | 100.0 | 93.3 | 99.0 | 65.3 | 94.2 | 95.0 | 1 | 1.19 |
-| vertical, 14px, degraded | 90.0 | 50.0 | 79.2 | 48.5 | 69.2 | 74.3 | 1 | 1.11 |
-| vertical, 22px, clean | 100.0 | 90.0 | 67.3 | 65.3 | 98.1 | 97.0 | 35 | 1.06 |
-| vertical, 22px, degraded | 93.3 | 90.0 | 65.3 | 65.3 | 98.1 | 92.1 | 35 | 1.20 |
+| horizontal, 14px, clean | 100.0 | 93.3 | 100.0 | 64.4 | 96.2 | 100.0 | 0 | 2.66 |
+| horizontal, 14px, degraded | 96.7 | 56.7 | 94.1 | 57.4 | 82.7 | 86.1 | 0 | 2.28 |
+| horizontal, 22px, clean | 100.0 | 86.7 | 88.1 | 66.3 | 100.0 | 98.0 | 9 | 1.17 |
+| horizontal, 22px, degraded | 100.0 | 96.7 | 92.1 | 66.3 | 100.0 | 98.0 | 9 | 2.12 |
+| vertical, 14px, clean | 100.0 | 96.7 | 99.0 | 66.3 | 96.2 | 97.0 | 1 | 1.76 |
+| vertical, 14px, degraded | 100.0 | 53.3 | 91.1 | 54.5 | 76.9 | 81.2 | 1 | 1.78 |
+| vertical, 22px, clean | 100.0 | 90.0 | 67.3 | 65.3 | 98.1 | 97.0 | 35 | 1.05 |
+| vertical, 22px, degraded | 100.0 | 90.0 | 68.3 | 65.3 | 98.1 | 95.0 | 35 | 2.08 |
+
+The table is for the default `preproc="upscale"`: a 2x re-read when the first
+pass finds no text or its median line box is under 22 px. Before this, the
+default read the raw image (`preproc="none"`, baseline in the same run). Denoise
+and denoise+upscale were tried and rejected: each lost more than 2 points on
+some variant's hi-conf floor dim. With `--upload-sim` (the frontend's 1600 px,
+JPEG q85 transform), the upscale gains on degraded 14 px plans are smaller
+(horizontal hi-conf 46.7%, mark-free 78.8%; vertical degraded floor dim 96.7%).
 
 - Synthetic plans are drawn with Pillow's BASIC layout, because this machine's
   Pillow has no raqm. BASIC drops stacked Thai marks (a tone mark or sara am on the

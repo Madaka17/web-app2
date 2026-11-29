@@ -207,7 +207,7 @@ def test_read_lines_runs_90_pass_when_within_budget(monkeypatch):
     )
     monkeypatch.setattr(plan_ocr, "_get_engine", lambda: fast)
 
-    plan_ocr.read_lines(_png(100, 100), timeout_s=1.0)
+    plan_ocr.read_lines(_png(100, 100), timeout_s=1.0, preproc="none")
 
     assert len(fast.shapes) == 2
     assert plan_ocr.last_stats["passes"] == 2
@@ -221,6 +221,107 @@ def test_engine_reads_are_serialised_behind_read_lock(monkeypatch):
     )
     monkeypatch.setattr(plan_ocr, "_get_engine", lambda: fake)
 
-    plan_ocr.read_lines(_png(100, 100))
+    plan_ocr.read_lines(_png(100, 100), preproc="none")
 
     assert held == [True, True]
+
+
+# ---- _median_box_height: vertical extent of each line box ----
+
+def test_median_box_height_is_median_of_box_heights():
+    lines = [
+        _line("a", [[0, 0], [50, 0], [50, 10], [0, 10]]),   # 10
+        _line("b", [[0, 20], [50, 20], [50, 50], [0, 50]]),  # 30
+        _line("c", [[0, 60], [50, 60], [50, 80], [0, 80]]),  # 20
+    ]
+    assert plan_ocr._median_box_height(lines) == 20
+
+
+def test_median_box_height_is_zero_without_lines():
+    assert plan_ocr._median_box_height([]) == 0.0
+
+
+# ---- _lines_to_original: boxes read from a 2x copy map back ----
+
+def test_lines_to_original_maps_2x_boxes_back_to_original_pixels():
+    box_2x = [[40, 60], [200, 60], [200, 100], [40, 100]]
+    lines = [_line("14.30 x 10.40", box_2x)]
+    mapped = plan_ocr._lines_to_original(lines, 2.0)
+    assert mapped[0]["box"] == [[20, 30], [100, 30], [100, 50], [20, 50]]
+    assert mapped[0]["text"] == "14.30 x 10.40"
+    assert lines[0]["box"] == box_2x  # input untouched
+
+
+# ---- _needs_upscale: small or missing text triggers the 2x pass ----
+
+def test_needs_upscale_when_no_lines():
+    assert plan_ocr._needs_upscale([]) is True
+
+
+def test_needs_upscale_when_median_height_below_22():
+    lines = [_line("a", [[0, 0], [50, 0], [50, 21], [0, 21]])]
+    assert plan_ocr._needs_upscale(lines) is True
+
+
+def test_no_upscale_when_median_height_reaches_22():
+    lines = [_line("a", [[0, 0], [50, 0], [50, 22], [0, 22]])]
+    assert plan_ocr._needs_upscale(lines) is False
+
+
+# ---- preproc selection ----
+
+def test_resolve_preproc_steps_for_each_option():
+    assert plan_ocr._resolve_preproc("none") == (False, False)
+    assert plan_ocr._resolve_preproc("upscale") == (False, True)
+    assert plan_ocr._resolve_preproc("denoise") == (True, False)
+    assert plan_ocr._resolve_preproc("both") == (True, True)
+
+
+def test_resolve_preproc_rejects_unknown_option():
+    with pytest.raises(ValueError):
+        plan_ocr._resolve_preproc("sharpen-hard")
+
+
+def test_preproc_name_reports_steps_actually_applied():
+    assert plan_ocr._preproc_name(denoised=False, upscaled=False) == "none"
+    assert plan_ocr._preproc_name(denoised=False, upscaled=True) == "upscale"
+    assert plan_ocr._preproc_name(denoised=True, upscaled=False) == "denoise"
+    assert plan_ocr._preproc_name(denoised=True, upscaled=True) == "both"
+
+
+# ---- last_stats keys (engine faked, no model needed) ----
+
+def test_last_stats_has_required_keys(monkeypatch):
+    monkeypatch.setattr(plan_ocr, "_get_engine",
+                        lambda: FakeEngine([[_line("14.30", [[0, 0], [40, 0], [40, 30], [0, 30]])]] * 2))
+    plan_ocr.read_lines(_png(200, 300), rotations=(0, 90), preproc="none")
+    stats = plan_ocr.last_stats
+    for key in ("elapsed", "passes", "scale", "upscaled", "preproc"):
+        assert key in stats
+    assert stats["upscaled"] is False
+    assert stats["preproc"] == "none"
+
+
+def _degraded_small(text: str) -> bytes:
+    """Small text, then JPEG q60 and a 0.6x downscale, as a degraded plan."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (560, 120), "white")
+    draw = ImageDraw.Draw(img)
+    draw.text((20, 30), text, fill="black", font=ImageFont.truetype(TAHOMA, 16))
+    img = img.resize((round(560 * 0.6), round(120 * 0.6)), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=60)
+    return buf.getvalue()
+
+
+@pytest.mark.skipif(not MODEL_PRESENT, reason="OCR model not downloaded")
+def test_default_preproc_finds_at_least_as_many_dims_as_none_on_degraded_small_text():
+    pytest.importorskip("onnxruntime")
+    data = _degraded_small("14.30 x 10.40")
+
+    def dims_found(preproc):
+        lines = plan_ocr.read_lines(data, preproc=preproc)
+        return sum("14.30" in ln["text"] or "10.40" in ln["text"] for ln in lines)
+
+    assert dims_found(plan_ocr.DEFAULT_PREPROC) >= dims_found("none")

@@ -100,3 +100,44 @@ def test_name_hits_pair_strict_match_with_marks_ok():
                         {"kind": "room_name", "room": 1, "marks_ok": True}]}
     assert ev.name_hits(truth, [{"text": "ครัว"}, {"text": "โถง"}]) == [(True, False), (True, True)]
     assert ev.name_hits(truth, [{"text": "โถง"}]) == [(False, False), (True, True)]
+
+
+# ---- upload_sim_bytes: the frontend's upload transform ----
+
+def _png_size(w, h, colour=(0, 0, 0)):
+    from PIL import Image
+    import io as _io
+
+    buf = _io.BytesIO()
+    Image.new("RGB", (w, h), colour).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_upload_sim_caps_long_edge_at_1600_and_outputs_jpeg():
+    from PIL import Image
+    import io as _io
+
+    out = ev.upload_sim_bytes(_png_size(3000, 1000))
+    img = Image.open(_io.BytesIO(out))
+    assert img.format == "JPEG"
+    assert max(img.size) == 1600
+    assert img.size == (1600, 533) or img.size == (1600, 534)
+
+
+def test_upload_sim_leaves_small_images_at_original_size():
+    from PIL import Image
+    import io as _io
+
+    img = Image.open(_io.BytesIO(ev.upload_sim_bytes(_png_size(800, 600))))
+    assert img.size == (800, 600)
+
+
+def test_upload_sim_flattens_transparency_onto_white():
+    from PIL import Image
+    import io as _io
+
+    buf = _io.BytesIO()
+    Image.new("RGBA", (40, 40), (0, 0, 0, 0)).save(buf, format="PNG")
+    img = Image.open(_io.BytesIO(ev.upload_sim_bytes(buf.getvalue()))).convert("RGB")
+    r, g, b = img.getpixel((20, 20))
+    assert min(r, g, b) > 240  # transparent black becomes white

@@ -92,7 +92,30 @@ def _png_bytes(img) -> bytes:
     return buf.getvalue()
 
 
-def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
+UPLOAD_MAX_SIDE = 1600
+UPLOAD_JPEG_Q = 85
+
+
+def upload_sim_bytes(data: bytes) -> bytes:
+    """The frontend's upload transform: long edge <= 1600 px, JPEG q85, white behind transparency."""
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(data))
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        base = Image.new("RGB", rgba.size, (255, 255, 255))
+        base.paste(rgba, mask=rgba.getchannel("A"))
+        img = base
+    else:
+        img = img.convert("RGB")
+    img.thumbnail((UPLOAD_MAX_SIDE, UPLOAD_MAX_SIDE), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=UPLOAD_JPEG_Q)
+    return buf.getvalue()
+
+
+def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int, *,
+                 preproc: str = plan_ocr.DEFAULT_PREPROC, upload_sim: bool = False) -> dict:
     floor_total = floor_hits = hi_hits = 0
     room_total = room_hits = 0
     name_total = name_strict = name_loose = 0
@@ -105,8 +128,10 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
                                    font_px=font_px, degrade=degrade)
         collisions += truth["layout_collisions"]
         data = _png_bytes(img)
+        if upload_sim:
+            data = upload_sim_bytes(data)
         start = time.perf_counter()
-        lines = plan_ocr.read_lines(data)
+        lines = plan_ocr.read_lines(data, preproc=preproc)
         seconds.append(time.perf_counter() - start)
 
         for floor in truth["floor_sizes"]:
@@ -140,6 +165,14 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
         "layout_collisions": collisions,
         "s_per_img": statistics.fmean(seconds) if seconds else 0.0,
     }
+
+
+def results_path(preproc: str, upload_sim: bool) -> Path:
+    """The default run keeps the baseline file; other settings get their own file."""
+    if preproc == plan_ocr.DEFAULT_PREPROC and not upload_sim:
+        return RESULTS_PATH
+    suffix = f"_{preproc}" + ("_upload" if upload_sim else "")
+    return RESULTS_PATH.with_name(f"plan_ocr_eval{suffix}.json")
 
 
 def total_area(rooms) -> float:
@@ -283,6 +316,11 @@ def print_table(rows):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n", type=int, default=40, help="plans per variant")
+    parser.add_argument("--preproc", choices=plan_ocr.PREPROC_OPTIONS,
+                        default=plan_ocr.DEFAULT_PREPROC,
+                        help="OCR preprocessing option (default: the module default)")
+    parser.add_argument("--upload-sim", action="store_true",
+                        help="apply the frontend upload transform before OCR")
     parser.add_argument("--live", type=int, default=0,
                         help=f"live AI comparison on K plans (K <= {LIVE_CAP})")
     args = parser.parse_args(argv)
@@ -302,11 +340,14 @@ def main(argv=None):
 
     rows = []
     for vertical, font_px, degrade in mtp.VARIANTS:
-        rows.append(eval_variant(vertical, font_px, degrade, args.n))
+        rows.append(eval_variant(vertical, font_px, degrade, args.n,
+                                 preproc=args.preproc, upload_sim=args.upload_sim))
     print_table(rows)
 
-    write_results(RESULTS_PATH, {"n": args.n, "variants": rows})
-    print(f"\nwrote {RESULTS_PATH}")
+    path = results_path(args.preproc, args.upload_sim)
+    write_results(path, {"n": args.n, "preproc": args.preproc,
+                         "upload_sim": args.upload_sim, "variants": rows})
+    print(f"\nwrote {path}")
 
 
 if __name__ == "__main__":
