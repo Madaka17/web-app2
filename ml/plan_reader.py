@@ -182,7 +182,13 @@ def clean(raw: dict) -> dict:
         }))
     if not found:
         raise PlanError("unreadable")
+    # Floors that apply_hints already rescaled from OCR are left alone, so they are not scaled twice.
+    sizes = raw.get("floor_sizes") if isinstance(raw.get("floor_sizes"), list) else []
+    scaled = {int(_num(s.get("floor"), 1, 5, 0)) for s in sizes
+              if isinstance(s, dict) and s.get("scaled") is True}
     for floor, area in _floor_areas(raw).items():
+        if floor in scaled:
+            continue
         on_floor = [room for f, room in found if f == floor]
         covered = sum(room["width_m"] * room["length_m"] for room in on_floor)
         # shortcut: assumes rooms fill the floor's bounding box; an L-shaped house comes out too big. Upgrade by asking the model for room positions.
@@ -242,7 +248,7 @@ def ocr_hints(lines: list[dict]) -> dict:
             else:
                 dims.append({"text": f"{w:.2f} x {length:.2f}", "confidence": conf})
         elif _THAI_RE.search(text) and conf >= OCR_LABEL_CONF and len(labels) < HINT_MAX_LABELS:
-            labels.append({"text": text.strip(), "confidence": conf})
+            labels.append({"text": " ".join(text.split()), "confidence": conf})
     floor_sizes.sort(key=lambda f: f["width_m"] * f["length_m"], reverse=True)
     return {"floor_sizes": floor_sizes, "dims": dims, "labels": labels, "ocr_lines": len(lines)}
 
@@ -275,23 +281,34 @@ def hint_text(hints: dict) -> str:
     return render()
 
 
+def _dim_area(text: str) -> float:
+    """Area of a "W x L" string as ocr_hints writes it; 0 if it does not parse."""
+    m = re.match(r"\s*([\d.]+)\s*x\s*([\d.]+)", text)
+    return float(m.group(1)) * float(m.group(2)) if m else 0.0
+
+
 def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
     """Apply OCR floor sizes to the model's raw answer, before clean(). Returns (raw, sources).
 
     The input is not mutated. Matching: AI floors and OCR sizes are both sorted by
     area and paired by rank. A pair is overridden only if the OCR/AI area ratio is
     in OCR_RATIO. With no AI floor_sizes, OCR sizes become floors 1..n when the
-    model reported n floors, or when there is one OCR size; the ratio is not
-    checked then, because there is no AI area to compare with.
+    model reported n floors, or when there is one OCR size. Then the largest OCR
+    size must not be smaller than any OCR dim (a room label cannot become the
+    floor), and each size must be within OCR_RATIO of the room total on its floor.
+    A floor with no rooms is not overridden.
 
     Rooms on an overridden floor are rescaled to the OCR area when their total is
-    off by more than RESCALE_TOLERANCE, up or down. clean() is unchanged. After an
-    override the floor's room total is either exact or within 15% of the OCR area,
-    which is above clean()'s SCALE_BELOW (0.7), so clean() does not scale that
-    floor a second time.
+    off by more than RESCALE_TOLERANCE, up or down. Each overridden floor entry
+    gets "scaled": True, and clean() skips rescaling those floors. The marker is
+    removed from the model's own entries first, so the model cannot set it.
     """
     out = copy.deepcopy(raw)
     sources = {"floor_sizes": "ai", "ocr_lines": hints.get("ocr_lines", 0)}
+    if isinstance(out, dict) and isinstance(out.get("floor_sizes"), list):
+        for s in out["floor_sizes"]:
+            if isinstance(s, dict):
+                s.pop("scaled", None)
     ocr_sizes = hints.get("floor_sizes") or []
     if not ocr_sizes or not isinstance(raw, dict):
         return out, sources
@@ -303,32 +320,40 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
         f = int(_num(r.get("floor"), 1, 5, 0)) or None
         return f if f is not None else (1 if floors == 1 else None)
 
-    pairs = []  # (floor, OCR size, AI area or None when the AI gave no floor sizes)
-    ai_areas = sorted(_floor_areas(raw).items(), key=lambda kv: kv[1], reverse=True)
-    if ai_areas:
-        pairs = [(floor, size, area) for (floor, area), size in zip(ai_areas, ocr_sizes)]
-    elif len(ocr_sizes) == 1 or len(ocr_sizes) == floors:
-        pairs = [(i + 1, size, None) for i, size in enumerate(ocr_sizes)]
+    def floor_rooms(floor):
+        """(rooms on the floor, their total area), with the same clamps clean() uses."""
+        on = [r for r in rooms if room_floor(r) == floor]
+        total = sum(_num(r.get("width_m"), 0.5, 30, 0.5) * _num(r.get("length_m"), 0.5, 30, 0.5)
+                    for r in on)
+        return on, total
 
     overrides = {}  # floor -> OCR size
-    for floor, size, ai_area in pairs:
-        ocr_area = size["width_m"] * size["length_m"]
-        if ai_area is not None and not (OCR_RATIO[0] <= ocr_area / ai_area <= OCR_RATIO[1]):
-            continue
-        overrides[floor] = size
+    ai_areas = sorted(_floor_areas(raw).items(), key=lambda kv: kv[1], reverse=True)
+    if ai_areas:
+        for (floor, ai_area), size in zip(ai_areas, ocr_sizes):
+            ocr_area = size["width_m"] * size["length_m"]
+            if OCR_RATIO[0] <= ocr_area / ai_area <= OCR_RATIO[1]:
+                overrides[floor] = size
+    elif len(ocr_sizes) == 1 or len(ocr_sizes) == floors:
+        largest = ocr_sizes[0]
+        dim_max = max((_dim_area(d["text"]) for d in hints.get("dims") or []), default=0.0)
+        if largest["width_m"] * largest["length_m"] >= dim_max:
+            for i, size in enumerate(ocr_sizes):
+                on, total = floor_rooms(i + 1)
+                if on and OCR_RATIO[0] <= size["width_m"] * size["length_m"] / total <= OCR_RATIO[1]:
+                    overrides[i + 1] = size
     if not overrides:
         return out, sources
 
     kept = [s for s in (out.get("floor_sizes") if isinstance(out.get("floor_sizes"), list) else [])
             if not (isinstance(s, dict) and int(_num(s.get("floor"), 1, 5, 0)) in overrides)]
     out["floor_sizes"] = kept + [
-        {"floor": f, "width_m": s["width_m"], "length_m": s["length_m"]} for f, s in overrides.items()
+        {"floor": f, "width_m": s["width_m"], "length_m": s["length_m"], "scaled": True}
+        for f, s in overrides.items()
     ]
     for floor, size in overrides.items():
         ocr_area = size["width_m"] * size["length_m"]
-        on_floor = [r for r in rooms if room_floor(r) == floor]
-        total = sum(_num(r.get("width_m"), 0.5, 30, 0.5) * _num(r.get("length_m"), 0.5, 30, 0.5)
-                    for r in on_floor)
+        on_floor, total = floor_rooms(floor)
         if on_floor and abs(total / ocr_area - 1) > RESCALE_TOLERANCE:
             k = math.sqrt(ocr_area / total)
             for r in on_floor:
