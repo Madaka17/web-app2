@@ -10,10 +10,12 @@ from pathlib import Path
 
 OCR_DIR = Path(__file__).resolve().parent / "models" / "ocr" / "OpenThai2.1-OCR-Text"
 
-# Filled by read_lines() on every call; the caller logs it.
+# Set by read_lines() on success only, as one new dict per call (atomic swap).
 last_stats: dict = {}
 
 _lock = threading.Lock()
+# LineOCR.read is not verified as thread-safe, so every engine call is serialised.
+_read_lock = threading.Lock()
 _engine = None
 _DEDUP_RADIUS_PX = 10.0
 
@@ -33,7 +35,8 @@ def _get_engine():
         if _engine is None:
             import sys
 
-            sys.path.insert(0, str(OCR_DIR))
+            if str(OCR_DIR) not in sys.path:
+                sys.path.insert(0, str(OCR_DIR))
             from runtime.line_engine import LineOCR
 
             _engine = LineOCR(str(OCR_DIR), threads=2)
@@ -85,7 +88,16 @@ def _dedup(lines):
 
 def read_lines(image: bytes, *, rotations=(0, 90), max_side=2400, timeout_s=5.0):
     """OCR a PNG/JPEG image. Returns dicts with text, confidence and box in the
-    original image's pixel coordinates, de-duplicated across rotations."""
+    original image's pixel coordinates, de-duplicated across rotations.
+
+    Raises ValueError if the bytes do not decode to an image. Engine errors
+    (model load, inference) propagate unchanged. Callers such as read_plan
+    treat any exception as "no OCR hints" and fall back to AI-only.
+
+    last_stats is replaced only on success; a failed call leaves the previous
+    value untouched.
+    """
+    global last_stats
     import cv2
     import numpy as np
 
@@ -109,7 +121,8 @@ def read_lines(image: bytes, *, rotations=(0, 90), max_side=2400, timeout_s=5.0)
         if passes and time.monotonic() - start > timeout_s:
             break  # over budget: keep what was read so far
         src = img if angle == 0 else cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
-        result = engine.read(src)
+        with _read_lock:
+            result = engine.read(src)
         passes += 1
         for ln in result["lines"]:
             box = _scale_box(_unrotate_box(ln["box"], angle, sw, sh), 1.0 / scale)
@@ -117,8 +130,9 @@ def read_lines(image: bytes, *, rotations=(0, 90), max_side=2400, timeout_s=5.0)
                 {"text": ln["text"], "confidence": float(ln["confidence"]), "box": box}
             )
 
-    last_stats.clear()
-    last_stats.update(
-        {"elapsed": time.monotonic() - start, "passes": passes, "scale": scale}
-    )
+    last_stats = {
+        "elapsed": time.monotonic() - start,
+        "passes": passes,
+        "scale": scale,
+    }
     return _dedup(out)

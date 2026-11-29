@@ -2,10 +2,38 @@
 test is skipped when onnxruntime or the downloaded model is missing."""
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import plan_ocr
+
+
+class FakeEngine:
+    """Stands in for LineOCR: returns a scripted reply per call, records shapes."""
+
+    def __init__(self, replies, on_call=None):
+        self.replies = list(replies)
+        self.shapes = []
+        self.on_call = on_call
+
+    def read(self, src):
+        self.shapes.append(src.shape)
+        if self.on_call:
+            self.on_call()
+        return {"lines": self.replies[len(self.shapes) - 1]}
+
+
+def _png(height, width):
+    import cv2
+
+    arr = np.full((height, width, 3), 255, np.uint8)
+    return cv2.imencode(".png", arr)[1].tobytes()
+
+
+def _line(text, box):
+    return {"text": text, "confidence": 0.95, "box": box, "row": 0}
 
 
 # ---- _unrotate_box: a point in the 90-degree clockwise copy maps back ----
@@ -128,3 +156,71 @@ def test_reads_rotated_dimension_text_via_90_degree_pass():
     lines = plan_ocr.read_lines(_render("14.30 x 10.40", rotate=True))
     texts = " ".join(line["text"] for line in lines)
     assert "14.30" in texts and "10.40" in texts
+
+
+# ---- read_lines with a fake engine (no model, no network) ----
+
+def test_read_lines_scales_boxes_back_for_both_passes(monkeypatch):
+    # 1000x400 image, max_side=400 -> scale 0.4, engine sees 400x160 (WxH).
+    # Pass 0 reply "A" is in the 400x160 frame. Original = frame / 0.4.
+    # Pass 90 reply "B" is in the clockwise-rotated copy (400 rows x 160 cols).
+    # Rotated (x', y') = (160 - y, x) for a frame point (x, y).
+    frame_a = [[100, 40], [200, 40], [200, 80], [100, 80]]
+    frame_b = [[300, 50], [360, 50], [360, 120], [300, 120]]
+    rotated_b = [[160 - y, x] for x, y in frame_b]
+    fake = FakeEngine([
+        [_line("A", frame_a)],
+        [_line("B", rotated_b)],
+    ])
+    monkeypatch.setattr(plan_ocr, "_get_engine", lambda: fake)
+
+    lines = plan_ocr.read_lines(_png(400, 1000), max_side=400)
+
+    assert fake.shapes == [(160, 400, 3), (400, 160, 3)]
+    by_text = {line["text"]: line["box"] for line in lines}
+    np.testing.assert_allclose(by_text["A"], [[250, 100], [500, 100], [500, 200], [250, 200]])
+    np.testing.assert_allclose(by_text["B"], [[750, 125], [900, 125], [900, 300], [750, 300]])
+    assert plan_ocr.last_stats["scale"] == pytest.approx(0.4)
+
+
+def test_read_lines_skips_90_pass_when_first_pass_exceeds_budget(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(plan_ocr, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    slow = FakeEngine(
+        [[_line("A", [[1, 1], [9, 1], [9, 9], [1, 9]])], [_line("B", [[1, 1], [9, 1], [9, 9], [1, 9]])]],
+        on_call=lambda: clock.__setitem__(0, clock[0] + 2.0),  # first pass takes 2 s
+    )
+    monkeypatch.setattr(plan_ocr, "_get_engine", lambda: slow)
+
+    lines = plan_ocr.read_lines(_png(100, 100), timeout_s=1.0)
+
+    assert len(slow.shapes) == 1
+    assert [line["text"] for line in lines] == ["A"]
+    assert plan_ocr.last_stats["passes"] == 1
+
+
+def test_read_lines_runs_90_pass_when_within_budget(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(plan_ocr, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    fast = FakeEngine(
+        [[_line("A", [[1, 1], [9, 1], [9, 9], [1, 9]])], [_line("B", [[1, 1], [9, 1], [9, 9], [1, 9]])]],
+    )
+    monkeypatch.setattr(plan_ocr, "_get_engine", lambda: fast)
+
+    plan_ocr.read_lines(_png(100, 100), timeout_s=1.0)
+
+    assert len(fast.shapes) == 2
+    assert plan_ocr.last_stats["passes"] == 2
+
+
+def test_engine_reads_are_serialised_behind_read_lock(monkeypatch):
+    held = []
+    fake = FakeEngine(
+        [[_line("A", [[1, 1], [9, 1], [9, 9], [1, 9]])], [_line("B", [[1, 1], [9, 1], [9, 9], [1, 9]])]],
+        on_call=lambda: held.append(plan_ocr._read_lock.locked()),
+    )
+    monkeypatch.setattr(plan_ocr, "_get_engine", lambda: fake)
+
+    plan_ocr.read_lines(_png(100, 100))
+
+    assert held == [True, True]
