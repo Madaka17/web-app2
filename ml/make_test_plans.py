@@ -137,8 +137,13 @@ def _mark_collisions(labels, rooms) -> int:
     return sum(1 for label in labels if label["collides"])
 
 
-def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degrade: bool):
-    """Return (PIL.Image RGB, truth dict) for one synthetic plan."""
+def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degrade: bool,
+              room_dims: bool = True):
+    """Return (PIL.Image RGB, truth dict) for one synthetic plan.
+
+    room_dims=False draws no per-room W x L label (room names and floor sizes stay).
+    Truth geometry is the same either way, and the room_dim labels are left out.
+    """
     if floors not in (1, 2):
         raise ValueError("floors must be 1 or 2")
     rng = random.Random(seed)
@@ -211,16 +216,17 @@ def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degr
             draw.text(name_pos, name, font=font, fill=(0, 0, 0), anchor="mm")
             labels.append({"text": name, "kind": "room_name", "vertical": False, "room": room_index,
                            "marks_ok": marks_ok(name), "bbox": _text_box(draw, name_pos, name, font)})
-            if vertical_dims:
-                # Rotated dims sit to the right of the name so the two do not collide on purpose.
-                name_w = draw.textlength(name, font=font)
-                box = _draw_vertical(img, (cx + name_w / 2 + font_px, cy), dim_text, font)
-            else:
-                dim_pos = (cx, cy + font_px * 0.7)
-                draw.text(dim_pos, dim_text, font=font, fill=(0, 0, 0), anchor="mm")
-                box = _text_box(draw, dim_pos, dim_text, font)
-            labels.append({"text": dim_text, "kind": "room_dim", "vertical": vertical_dims,
-                           "room": room_index, "bbox": box})
+            if room_dims:
+                if vertical_dims:
+                    # Rotated dims sit to the right of the name so the two do not collide on purpose.
+                    name_w = draw.textlength(name, font=font)
+                    box = _draw_vertical(img, (cx + name_w / 2 + font_px, cy), dim_text, font)
+                else:
+                    dim_pos = (cx, cy + font_px * 0.7)
+                    draw.text(dim_pos, dim_text, font=font, fill=(0, 0, 0), anchor="mm")
+                    box = _text_box(draw, dim_pos, dim_text, font)
+                labels.append({"text": dim_text, "kind": "room_dim", "vertical": vertical_dims,
+                               "room": room_index, "bbox": box})
 
     layout_collisions = _mark_collisions(labels, rooms_out)
 

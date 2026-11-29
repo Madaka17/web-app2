@@ -6,9 +6,11 @@ reports how often the truth labels are read. Layout collisions (labels that
 spill out of their room or overlap another label) are counted separately, so
 layout failures are not mistaken for OCR failures.
 
-Usage: python eval_plan_ocr.py [--n 40] [--live K]
+Usage: python eval_plan_ocr.py [--n 40] [--live K | --live-hard K]
   --live K runs only the live comparison (AI-only vs AI+OCR) on K <= 2 plans,
   which costs 2 model calls per plan. Calls are never retried.
+  --live-hard K runs the same comparison on K <= 5 plans without per-room
+  W x L labels (18 px font, 1 and 2 floors alternating), about $0.04 per plan.
 """
 import argparse
 import io
@@ -30,6 +32,9 @@ RESULTS_PATH = Path(__file__).resolve().parent / "train_logs" / "plan_ocr_eval.j
 LIVE_CAP = 2
 LIVE_BASE_SEED = 1000
 LIVE_SPACING_S = 2.0
+HARD_CAP = 5
+HARD_BASE_SEED = 2000
+COST_PER_CALL_USD = 0.02
 HIGH_CONF = 0.90
 STRICT_DIM = re.compile(
     r"^\s*(\d{1,2}[.,]\d{1,2})\s*[xX×*]\s*(\d{1,2}[.,]\d{1,2})\s*(ม\.?|m\.?)?\s*$"
@@ -234,15 +239,35 @@ def score(truth: dict, result: dict) -> dict:
     }
 
 
+def hard_plan_mix(k: int) -> list[dict]:
+    """Plans for --live-hard: seeds 2000.., even seed one floor, odd seed two floors."""
+    return [{"seed": seed, "floors": 1 if seed % 2 == 0 else 2, "vertical_dims": False,
+             "font_px": 18, "degrade": False, "room_dims": False}
+            for seed in range(HARD_BASE_SEED, HARD_BASE_SEED + k)]
+
+
+def live_plan_mix(k: int) -> list[dict]:
+    """Plans for --live: seeds 1000.., one floor, font 22, no degrade."""
+    return [{"seed": seed, "floors": 1, "vertical_dims": False,
+             "font_px": 22, "degrade": False, "room_dims": True}
+            for seed in range(LIVE_BASE_SEED, LIVE_BASE_SEED + k)]
+
+
 def run_live(k: int, *, read, pause) -> list[dict]:
     """AI-only then AI+OCR on each of K plans. One call per attempt, never retried."""
+    return run_live_plans(live_plan_mix(k), read=read, pause=pause)
+
+
+def run_live_plans(plans: list[dict], *, read, pause) -> list[dict]:
+    """AI-only then AI+OCR on each plan (plan = make_plan kwargs with a seed)."""
     records = []
     calls = 0
-    for seed in range(LIVE_BASE_SEED, LIVE_BASE_SEED + k):
-        img, truth = mtp.make_plan(seed, floors=1, vertical_dims=False,
-                                   font_px=22, degrade=False)
+    for plan in plans:
+        params = {key: value for key, value in plan.items() if key != "seed"}
+        seed = plan["seed"]
+        img, truth = mtp.make_plan(seed, **params)
         png = _png_bytes(img)
-        record = {"seed": seed,
+        record = {"seed": seed, "params": params,
                   "truth": {"rooms": truth["rooms"], "floor_sizes": truth["floor_sizes"]},
                   "runs": []}
         modes = (("ai", {"ocr": lambda b: []}), ("ai+ocr", {}))
@@ -270,9 +295,37 @@ def write_results(path: Path, updates: dict) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def live_summary(records: list[dict]) -> dict:
+    """Per mode: mean area error % over plans, and median matched-room error %
+    pooled over every matched room of every plan. Errored runs are left out."""
+    summary = {}
+    for mode in ("ai", "ai+ocr"):
+        runs = [(rec, run) for rec in records for run in rec["runs"]
+                if run["mode"] == mode and run["metrics"] is not None]
+        areas = [run["metrics"]["area_err_pct"] for _, run in runs
+                 if run["metrics"]["area_err_pct"] is not None]
+        errors = []
+        for rec, run in runs:
+            errors += room_errors(rec["truth"]["rooms"], run["raw"].get("rooms", []))["errors"]
+        summary[mode] = {
+            "plans": len(runs),
+            "mean_area_err_pct": round(statistics.fmean(areas), 2) if areas else None,
+            "median_room_err_pct": round(100 * statistics.median(errors), 2) if errors else None,
+            "matched_rooms": len(errors),
+        }
+    return summary
+
+
+def print_live_summary(summary: dict) -> None:
+    for mode, row in summary.items():
+        print(f'summary {mode:<7} mean area err {_fmt(row["mean_area_err_pct"])}%   '
+              f'median matched-room err {_fmt(row["median_room_err_pct"])}%   '
+              f'(plans {row["plans"]}, matched rooms {row["matched_rooms"]})')
+
+
 def print_live_table(records: list[dict]) -> None:
     header = (f'{"plan":<8}{"mode":<8}{"area_err%":>11}{"rooms r/t":>12}'
-              f'{"matched":>9}{"median_err%":>13}{"floor_sizes":>13}')
+              f'{"matched":>9}{"median_err%":>13}{"floor_sizes":>13}{"floor_override":>16}')
     print(header)
     print("-" * len(header))
     for rec in records:
@@ -284,7 +337,8 @@ def print_live_table(records: list[dict]) -> None:
             rooms = f'{m["rooms_returned"]}/{m["rooms_truth"]}'
             print(f'{rec["seed"]:<8}{run["mode"]:<8}{_fmt(m["area_err_pct"]):>11}'
                   f'{rooms:>12}{m["matched"]:>9}{_fmt(m["median_room_err_pct"]):>13}'
-                  f'{str(m["sources_floor_sizes"]):>13}')
+                  f'{str(m["sources_floor_sizes"]):>13}'
+                  f'{str(m["sources"].get("floor_override")):>16}')
     for rec in records:
         for run in rec["runs"]:
             if run["metrics"] is not None:
@@ -323,9 +377,29 @@ def main(argv=None):
                         help="apply the frontend upload transform before OCR")
     parser.add_argument("--live", type=int, default=0,
                         help=f"live AI comparison on K plans (K <= {LIVE_CAP})")
+    parser.add_argument("--live-hard", type=int, default=0,
+                        help=f"live comparison on K plans without room dims (K <= {HARD_CAP})")
     args = parser.parse_args(argv)
     if args.live < 0 or args.live > LIVE_CAP:
         parser.error(f"--live must be between 0 and {LIVE_CAP}")
+    if args.live_hard < 0 or args.live_hard > HARD_CAP:
+        parser.error(f"--live-hard must be between 0 and {HARD_CAP}")
+    if args.live and args.live_hard:
+        parser.error("use --live or --live-hard, not both")
+    if args.live_hard > 0:
+        plans = hard_plan_mix(args.live_hard)
+        calls = 2 * len(plans)
+        print(f"{calls} calls ~ ${calls * COST_PER_CALL_USD:.2f}")
+        plan_reader.load_env()
+        if not os.environ.get("TOKENME_API_KEY", "").strip():
+            sys.exit("TOKENME_API_KEY is missing; set it in the repo-root .env. No calls made.")
+        records = run_live_plans(plans, read=plan_reader.read_plan, pause=time.sleep)
+        print_live_table(records)
+        summary = live_summary(records)
+        print_live_summary(summary)
+        write_results(RESULTS_PATH, {"live_hard": {"plans": records, "summary": summary}})
+        print(f"\nwrote {RESULTS_PATH}")
+        return
     if args.live > 0:
         plan_reader.load_env()
         if not os.environ.get("TOKENME_API_KEY", "").strip():

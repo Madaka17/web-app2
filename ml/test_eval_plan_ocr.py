@@ -141,3 +141,81 @@ def test_upload_sim_flattens_transparency_onto_white():
     img = Image.open(_io.BytesIO(ev.upload_sim_bytes(buf.getvalue()))).convert("RGB")
     r, g, b = img.getpixel((20, 20))
     assert min(r, g, b) > 240  # transparent black becomes white
+
+
+# ---- --live-hard: no-room-dims plans, AI vs AI+OCR ----
+
+def test_live_hard_above_cap_is_rejected(capsys):
+    with pytest.raises(SystemExit):
+        ev.main(["--live-hard", "6"])
+    assert "must be between 0 and 5" in capsys.readouterr().err
+
+
+def test_live_hard_missing_key_exits_before_any_call(monkeypatch, capsys):
+    monkeypatch.setattr(plan_reader, "load_env", lambda *a, **k: None)
+    monkeypatch.delenv("TOKENME_API_KEY", raising=False)
+
+    def boom(*args, **kwargs):
+        raise AssertionError("read_plan must not be called without a key")
+
+    monkeypatch.setattr(plan_reader, "read_plan", boom)
+    with pytest.raises(SystemExit) as exc:
+        ev.main(["--live-hard", "2"])
+    assert "TOKENME_API_KEY" in str(exc.value)
+    assert "4 calls ~ $0.08" in capsys.readouterr().out
+
+
+def test_hard_plan_mix_is_deterministic_and_alternates_floors():
+    mix = ev.hard_plan_mix(5)
+    assert [(p["seed"], p["floors"]) for p in mix] == [
+        (2000, 1), (2001, 2), (2002, 1), (2003, 2), (2004, 1)]
+    assert all(p["font_px"] == 18 and not p["vertical_dims"]
+               and not p["degrade"] and not p["room_dims"] for p in mix)
+    assert ev.hard_plan_mix(5) == mix
+
+
+def test_live_hard_runs_the_mix_and_writes_under_live_hard(monkeypatch, tmp_path):
+    monkeypatch.setattr(plan_reader, "load_env", lambda *a, **k: None)
+    monkeypatch.setenv("TOKENME_API_KEY", "test-key")
+    monkeypatch.setattr(ev.time, "sleep", lambda s: None)
+    results = tmp_path / "plan_ocr_eval.json"
+    monkeypatch.setattr(ev, "RESULTS_PATH", results)
+    calls = []
+
+    def fake(image, mime, **kwargs):
+        calls.append(kwargs)
+        return {"rooms": [], "sources": {"floor_sizes": "ai", "floor_override": None}}
+
+    monkeypatch.setattr(plan_reader, "read_plan", fake)
+    ev.main(["--live-hard", "2"])
+    assert len(calls) == 4
+    data = json.loads(results.read_text(encoding="utf-8"))
+    assert [r["seed"] for r in data["live_hard"]["plans"]] == [2000, 2001]
+    assert "live" not in data
+
+
+def test_live_summary_means_area_and_medians_pooled_room_errors():
+    truth = {"rooms": [_room("bedroom", 2, 3), _room("kitchen", 4, 1)]}  # areas 6 and 4
+
+    def run(mode, area_err, rooms):
+        metrics = None if area_err is None else {"area_err_pct": area_err}
+        return {"mode": mode, "metrics": metrics, "error": None if metrics else "upstream",
+                "raw": None if metrics is None else {"rooms": rooms}}
+
+    records = [
+        {"seed": 2000, "truth": truth, "runs": [
+            run("ai", 20.0, [_room("bedroom", 2, 3), _room("kitchen", 4, 1.5)]),
+            run("ai+ocr", 0.0, [_room("bedroom", 2, 3), _room("kitchen", 4, 1)])]},
+        {"seed": 2001, "truth": truth, "runs": [
+            run("ai", 6.0, [_room("bedroom", 2, 3.3), _room("kitchen", 4, 1)]),
+            run("ai+ocr", None, None)]},
+    ]
+    summary = ev.live_summary(records)
+    # AI: mean(20, 6) = 13.0. Pooled matched-room errors [0, 0.5, 0.1, 0]: median 0.05.
+    assert summary["ai"]["mean_area_err_pct"] == pytest.approx(13.0)
+    assert summary["ai"]["median_room_err_pct"] == pytest.approx(5.0)
+    assert summary["ai"]["plans"] == 2 and summary["ai"]["matched_rooms"] == 4
+    # AI+OCR: one plan that is exact, the other errored and is left out.
+    assert summary["ai+ocr"]["mean_area_err_pct"] == pytest.approx(0.0)
+    assert summary["ai+ocr"]["median_room_err_pct"] == pytest.approx(0.0)
+    assert summary["ai+ocr"]["plans"] == 1

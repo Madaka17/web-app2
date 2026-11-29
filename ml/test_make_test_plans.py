@@ -243,3 +243,32 @@ def test_room_name_labels_carry_marks_ok(monkeypatch):
 
 def test_generator_docstring_explains_the_raqm_limit():
     assert "raqm" in mtp.__doc__ and "marks_ok" in mtp.__doc__
+
+
+# ---- room_dims: plans whose rooms carry no W x L label ----
+
+def test_room_dims_false_draws_no_room_dim_labels():
+    _, truth = _make(5, room_dims=False)
+    kinds = {label["kind"] for label in truth["labels"]}
+    assert "room_dim" not in kinds
+    assert {"room_name", "floor_dim"} <= kinds
+
+
+def test_room_dims_false_keeps_the_truth_geometry():
+    _, with_dims = _make(5)
+    _, without = _make(5, room_dims=False)
+    assert without["rooms"] == with_dims["rooms"]
+    assert without["floor_sizes"] == with_dims["floor_sizes"]
+
+
+def test_room_dims_default_and_true_give_identical_images():
+    img_default, truth_default = _make(5)
+    img_true, truth_true = _make(5, room_dims=True)
+    assert _png_sha256(img_default) == _png_sha256(img_true)
+    assert truth_default == truth_true
+
+
+def test_room_dims_false_changes_the_image():
+    img_default, _ = _make(5)
+    img_off, _ = _make(5, room_dims=False)
+    assert _png_sha256(img_off) != _png_sha256(img_default)
