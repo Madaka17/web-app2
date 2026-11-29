@@ -178,8 +178,8 @@ export default function BuildCostPage() {
               {overrides.length > 0 && (
                 <div className="mb-3 rounded-xl bg-surface-2 px-3 py-2 text-sm text-ink-primary">
                   <p className="font-semibold">{t('bcOcrHead')}</p>
-                  {overrides.map((o) => (
-                    <p key={o.floor}>
+                  {overrides.map((o, i) => (
+                    <p key={`${o.floor}-${i}`}>
                       {t('bcOcrFloor')
                         .replace('{n}', String(o.floor))
                         .replace('{ai}', o.ai_area.toFixed(1))

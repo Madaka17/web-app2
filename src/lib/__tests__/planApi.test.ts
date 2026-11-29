@@ -22,4 +22,16 @@ describe("appliedOverrides", () => {
     };
     expect(appliedOverrides(sources)).toEqual([applied]);
   });
+
+  it("drops entries whose areas are not finite numbers (malformed API response)", () => {
+    const good = { floor: 2, ai_area: 40, ocr_area: 44.5, basis: "rooms" as const };
+    const bad = [
+      { floor: 1, ai_area: null, ocr_area: 50, basis: "rooms" },
+      { floor: 1, ai_area: 50, ocr_area: undefined, basis: "rooms" },
+      { floor: 1, ai_area: NaN, ocr_area: 50, basis: "rooms" },
+      { floor: 1, ai_area: "50", ocr_area: 50, basis: "rooms" },
+    ] as unknown as Array<{ floor: number; ai_area: number; ocr_area: number; basis: "rooms" }>;
+    const sources = { floor_sizes: "ocr" as const, ocr_lines: 4, ocr: "ok" as const, floor_override: [...bad, good] };
+    expect(appliedOverrides(sources)).toEqual([good]);
+  });
 });

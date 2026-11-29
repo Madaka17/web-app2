@@ -37,7 +37,10 @@ export interface ReadPlan extends Plan {
 
 /** The floor-size overrides that were applied (skipped entries removed). */
 export function appliedOverrides(sources: PlanSources | null | undefined): FloorOverride[] {
-  return (sources?.floor_override ?? []).filter((e): e is FloorOverride => !("skipped" in e));
+  return (sources?.floor_override ?? []).filter(
+    (e): e is FloorOverride =>
+      !("skipped" in e) && Number.isFinite(e.ai_area) && Number.isFinite(e.ocr_area),
+  );
 }
 
 /** Error code from the API, or "network". The page maps it to a message. */
