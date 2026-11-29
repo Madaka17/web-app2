@@ -78,13 +78,13 @@ not know:
 
 | input | what the model gets | rows | R² | MdAPE | within ±20% |
 |---|---|---|---|---|---|
-| **map click** (headline) | pin, type, size; project snapped from the pin | 13,928 | **0.857** | **11.7%** | **71.5%** |
-| sub-district dropdown | type, size, sub-district - no pin | 17,808 | 0.757 | 22.5% | 45.4% |
-| full listing | everything the listing states | 17,808 | 0.850 | 12.6% | 67.5% |
+| **map click** (headline) | pin, type, size; project snapped from the pin | 16,071 | **0.873** | **11.5%** | **72.1%** |
+| sub-district dropdown | type, size, sub-district - no pin | 22,926 | 0.751 | 22.4% | 45.5% |
+| full listing | everything the listing states | 22,926 | 0.836 | 13.3% | 65.6% |
 
-Per model on the map-click view: CatBoost R² 0.856, LightGBM 0.856, XGBoost
-0.847, ensemble (0.8 / 0.1 / 0.1, picked on validation) 0.857. (The previous
-2026-10-08 scrape gave 0.866; the data differs, the pipeline does not.)
+Per model on the map-click view: CatBoost R² 0.872, LightGBM 0.869, XGBoost
+0.862, ensemble (0.55 / 0.15 / 0.30, picked on validation) 0.873. (The previous
+main model, before features_v2, gave 0.857 (earlier data snapshot); see the features_v2 section below.)
 
 R² is measured on baht, so it is dominated by a handful of expensive rows, and
 some of them look like listing typos (a 1,200 sqm condo at a tenth of its
@@ -108,11 +108,11 @@ marked —.
 
 | segment | n | R² | MdAPE | within ±20% | median ratio | COD | PRD |
 |---|---|---|---|---|---|---|---|
-| all (map click) | 13,928 | 0.857 | 11.7% | 71.5% | 0.992 | 19.1 | 1.083 |
-| คอนโด | 10,158 | — | — | — | 0.993 | 14.0 | 1.041 |
-| ทาวน์เฮ้าส์ | 1,385 | — | — | — | 0.977 | 24.0 | 1.096 |
-| ที่ดิน | 469 | — | — | — | 0.967 | 76.4 | 1.711 |
-| บ้านเดี่ยว | 1,916 | — | — | — | 0.993 | 29.5 | 1.139 |
+| all (map click) | 16,071 | 0.873 | 11.5% | 72.1% | 0.994 | 17.7 | 1.071 |
+| คอนโด | 11,267 | — | — | — | 0.993 | 13.7 | 1.041 |
+| ทาวน์เฮ้าส์ | 1,704 | — | — | — | 0.997 | 21.3 | 1.113 |
+| ที่ดิน | 444 | — | — | — | 1.011 | 54.0 | 1.359 |
+| บ้านเดี่ยว | 2,656 | — | — | — | 0.993 | 26.3 | 1.123 |
 
 ### Price range coverage on the test fold
 
@@ -123,11 +123,11 @@ test listings.
 
 | segment | map click n | map click coverage | dropdown n | dropdown coverage |
 |---|---|---|---|---|
-| คอนโด | 10,158 | 80.0% | 13,039 | 79.5% |
-| ทาวน์เฮ้าส์ | 1,385 | 80.9% | 1,821 | 78.0% |
-| ที่ดิน | 469 | 77.6% | 469 | 80.4% |
-| บ้านเดี่ยว | 1,916 | 80.7% | 2,479 | 80.1% |
-| all | 13,928 | 79.5% | 17,808 | 79.4% |
+| คอนโด | 11,267 | 80.1% | 14,699 | 80.7% |
+| ทาวน์เฮ้าส์ | 1,704 | 79.3% | 3,184 | 80.2% |
+| ที่ดิน | 444 | 79.5% | 444 | 79.1% |
+| บ้านเดี่ยว | 2,656 | 80.9% | 4,599 | 79.9% |
+| all | 16,071 | 80.9% | 22,926 | 80.3% |
 
 Nominal coverage is 80%.
 
@@ -136,47 +136,127 @@ Nominal coverage is 80%.
 Both are cross-validation runs (`cv.py`, written to `models/cv_metrics.json`).
 Spatial CV is GroupKFold by sub-district with 5 folds, scores pooled across the
 folds, and asks how the model does at a sub-district it has never seen in
-training. The temporal holdout trains on listings posted before 2026-08-05 and
-scores listings posted on or after that date (hipflat excluded, since its
-listings carry no posting date) and asks how it does on listings posted after
-training.
+training. The temporal holdout trains on listings posted before 2026-07-10
+(the cutoff was 2026-08-05 in the previous run, an earlier data snapshot) and scores listings posted on or
+after that date (hipflat excluded, since its listings carry no posting date) and
+asks how it does on listings posted after training.
 
-CV rows are map-click rows only: listings without a pin are dropped (93,676 scored of
-a 108,078-row pool; temporal holdout 24,221). Each CV model also trains on fewer rows
-than the served model (about 80% of the pool per spatial fold, 86,462 rows; 55,644 rows
-for temporal), so the CV figures are slightly pessimistic.
+CV rows are map-click rows only: listings without a pin are dropped (147,287 scored;
+temporal holdout 29,300). Each spatial fold trains on 116,196 to 119,547 rows, and
+the temporal model on 96,157, fewer than the served model (168,093 fit + validation
+rows), so the CV figures are slightly pessimistic.
 
 | test | rows | MdAPE | within ±20% | R² | median ratio | COD | PRD | coverage |
 |---|---|---|---|---|---|---|---|---|
-| spatial CV, pooled | 93,676 | 21.4% | 47.4% | 0.623 | 0.896 | 34.1 | 1.275 | 56.6% |
-| spatial, คอนโด | 63,573 | 18.4% | 53.4% | — | — | — | — | 52.7% |
-| spatial, ทาวน์เฮ้าส์ | 11,961 | 22.4% | 45.4% | — | — | — | — | 71.1% |
-| spatial, ที่ดิน | 4,819 | 51.2% | 21.4% | — | — | — | — | 64.5% |
-| spatial, บ้านเดี่ยว | 13,323 | 34.1% | 30.2% | — | — | — | — | 59.1% |
-| temporal holdout | 24,221 | 14.3% | 63.8% | 0.832 | 0.996 | 21.6 | 1.100 | 73.5% |
-| temporal, คอนโด | 16,588 | 12.1% | 71.4% | — | — | — | — | 71.3% |
-| temporal, ทาวน์เฮ้าส์ | 2,787 | 19.6% | 50.8% | — | — | — | — | 77.4% |
-| temporal, ที่ดิน | 642 | 37.1% | 29.8% | — | — | — | — | 76.3% |
-| temporal, บ้านเดี่ยว | 4,204 | 21.1% | 47.7% | — | — | — | — | 79.0% |
+| spatial CV, pooled | 147,287 | 18.4% | 53.3% | 0.675 | 0.956 | 30.7 | 1.172 | 60.3% |
+| spatial, คอนโด | 105,367 | 16.3% | 58.4% | — | — | — | — | 56.5% |
+| spatial, ทาวน์เฮ้าส์ | 15,952 | 21.7% | 46.7% | — | — | — | — | 69.3% |
+| spatial, ที่ดิน | 6,788 | 60.2% | 19.4% | — | — | — | — | 66.1% |
+| spatial, บ้านเดี่ยว | 19,180 | 23.9% | 43.1% | — | — | — | — | 71.2% |
+| temporal holdout | 29,300 | 14.5% | 63.1% | 0.774 | 0.991 | 21.4 | 1.158 | 70.7% |
+| temporal, คอนโด | 20,714 | 12.1% | 71.6% | — | — | — | — | 70.7% |
+| temporal, ทาวน์เฮ้าส์ | 3,189 | 19.8% | 50.2% | — | — | — | — | 73.5% |
+| temporal, ที่ดิน | 721 | 33.4% | 31.9% | — | — | — | — | 83.4% |
+| temporal, บ้านเดี่ยว | 4,676 | 26.5% | 39.4% | — | — | — | — | 67.0% |
 
 Spatial is much worse than the random test fold, likely because same-project and nearby
 comparables, the strongest features, are missing for an unseen sub-district (no ablation was run to confirm this). The
-served range under-covers there (56.6% against 80%), likely because it was calibrated on
+served range under-covers there (60.3% against 80%), likely because it was calibrated on
 known locations. On listings posted after training, coverage is also below 80%
-(73.5%).
+(70.7%).
 
 ### IAAO reference ranges
 
 The IAAO reference ranges for residential assessment are a median ratio of 0.90
 to 1.10, a COD of 15 or less and a PRD of 0.98 to 1.03. On the map-click test
-fold every segment's median ratio is inside 0.90 to 1.10, but no segment's PRD
-is inside 0.98 to 1.03 (condos come closest at 1.041), and only condos meet the
-COD range (14.0); townhouses (24.0), detached houses (29.5) and land (76.4) do
-not. The spatial pooled median ratio (0.896) is just below 0.90, and the temporal
-holdout's COD (21.6) and PRD (1.100) are outside their ranges.
+fold every segment's median ratio is inside 0.90 to 1.10 (0.993 to 1.011), but no
+segment's PRD is inside 0.98 to 1.03 (condos come closest at 1.041), and only
+condos meet the COD range (13.7); townhouses (21.3), detached houses (26.3), land
+(54.0) and the all-type figure (17.7) do not. The spatial pooled median ratio
+(0.956) is now inside its range, while the temporal holdout's COD (21.4) and PRD
+(1.158) are outside theirs.
 
 Asking prices are noisier than appraisals: the same unit is listed at very
 different prices by different agents, which likely limits how well any model can do.
+
+## features_v2 (2026-11)
+
+Four comparable features were added to `prepare_data.py`, validated, and are now
+served. The retrain ran main's full sequence; the numbers in this README are from
+that run.
+
+### What was added
+
+- `knn_sz_ppsqm` / `knn_sz_dist_m`: the 15 nearest same-type listings within ×0.7–×1.43 of the size, taken from a pool of 100.
+- `knn_iqr`: the price spread among the 15 nearest.
+- `proj_area_ratio`: log size versus the project's median size.
+
+### How it was decided
+
+Decided on validation only, with `evaluate.py`; the test fold was not opened for
+this step. Acceptance rule: the mean MdAPE over the three views must fall, the
+mean R² must rise, and no view's MdAPE may worsen by more than 0.2 points.
+
+| config | mean R² | mean MdAPE | click R²/MdAPE | dropdown | listing |
+|---|---|---|---|---|---|
+| baseline | 0.8342 | 16.33% | 0.8926 / 12.25% | 0.7595 / 22.81% | 0.8503 / 13.93% |
+| features_v2 | 0.8368 | 16.20% | 0.8963 / 12.03% | 0.7595 / 22.84% | 0.8545 / 13.72% |
+
+Decision: accepted.
+
+### Test, opened once (baseline → features_v2)
+
+The test fold was opened once, for both models under the same protocol. The
+baseline is commit `e18fdae` (BASE_FEATURES only), trained on the same local data
+with the same code and split. The two columns differ only in the features.
+
+| view | R² | MdAPE |
+|---|---|---|
+| click | 0.8731 → 0.8728 | 11.66% → 11.46% |
+| dropdown | 0.7516 → 0.7507 | 22.38% → 22.43% |
+| listing | 0.8354 → 0.8357 | 13.43% → 13.28% |
+
+### Cross-validation (baseline → features_v2, pooled)
+
+| CV | R² | MdAPE |
+|---|---|---|
+| spatial | 0.6512 → 0.6751 | 18.97% → 18.41% |
+| temporal | 0.7708 → 0.7736 | 14.58% → 14.50% |
+
+MdAPE per property type (temporal | spatial, baseline → features_v2):
+
+| type | temporal | spatial |
+|---|---|---|
+| คอนโด | 12.17% → 12.11% | 16.70% → 16.32% |
+| ทาวน์เฮ้าส์ | 20.32% → 19.77% | 23.84% → 21.71% |
+| ที่ดิน | 34.67% → 33.40% | 66.15% → 60.24% |
+| บ้านเดี่ยว | 26.95% → 26.50% | 25.06% → 23.88% |
+
+### An honest summary
+
+Test MdAPE improved on the click and listing views. Dropdown moved by +0.05
+points, which is within noise. R² was flat on all three views.
+
+Cross-validation improved on every pooled metric and for every property type, in
+both spatial and temporal CV. The largest gains were in spatial: land,
+townhouses and houses.
+
+The gains are modest.
+
+### Data snapshot
+
+The numbers earlier in this README, and the metrics previously committed on main
+(`train_logs/*.main-cbcc58a.json`), came from a smaller listings snapshot (fit
+99,086 / test 13,928). Those are not comparable with the current run. Every
+number in this README is now from the current snapshot (fit 160,020 / test
+16,071), except passages marked "earlier data snapshot", which are kept as history.
+
+### How to roll back
+
+Restore `models/ensemble.joblib`, `models/metrics.json` and
+`models/cv_metrics.json` from commit `cbcc58a`, then set
+`prepare_data.FEATURES = BASE_FEATURES`. The comparison baseline for this section
+is commit `e18fdae`, trained on the current data.
 
 ## Three-way decision (WQS-lite)
 
@@ -209,7 +289,7 @@ targets are: the accept group holds within ±20% of the actual price at least
 of the segment's rows. A null `alpha` means that nothing is accepted.
 
 Thresholds are fitted once per app view, on all calibration rows of that view,
-not per property type. In an earlier run with per-type thresholds (not kept in
+not per property type. In an earlier run (earlier data snapshot) with per-type thresholds (not kept in
 `metrics.json`), about 99% of condos were accepted and about 98% of land
 rejected: each type's thresholds just re-labelled the type average, so per-type
 fitting did not screen within a type.
@@ -221,8 +301,8 @@ separately measured.
 
 | view | alpha (accept ≥) | beta (reject <) | calibration n | source |
 |---|---|---|---|---|
-| map click (`calibration`) | 0.940 | 0.902 | 6,722 | `decision.calibration.__default__` |
-| sub-district dropdown (`calibration_dropdown`) | none | 0.994 | 8,748 | `decision.calibration_dropdown.__default__` |
+| map click (`calibration`) | 0.941 | 0.913 | 8,003 | `decision.calibration.__default__` |
+| sub-district dropdown (`calibration_dropdown`) | none | 0.994 | 11,410 | `decision.calibration_dropdown.__default__` |
 
 Dropdown: no group reaches 80% within ±20% on the calibration fold, so alpha is
 null and the dropdown never accepts; almost every listing is rejected. This is
@@ -238,40 +318,40 @@ share of that segment's test rows.
 
 | segment | label | n | share % | MdAPE % | within ±20% % |
 |---|---|---|---|---|---|
-| all (`__default__`) | accept | 8,586 | 61.6 | 9.6 | 79.9 |
-| all (`__default__`) | defer | 2,496 | 17.9 | 11.8 | 72.0 |
-| all (`__default__`) | reject | 2,846 | 20.4 | 20.9 | 48.1 |
-| คอนโด | accept | 7,585 | 74.7 | 9.1 | 82.6 |
-| คอนโด | defer | 1,692 | 16.7 | 10.5 | 78.1 |
-| คอนโด | reject | 881 | 8.7 | 14.5 | 63.1 |
-| ทาวน์เฮ้าส์ | accept | 455 | 32.9 | 16.5 | 59.3 |
-| ทาวน์เฮ้าส์ | defer | 329 | 23.8 | 16.3 | 60.2 |
-| ทาวน์เฮ้าส์ | reject | 601 | 43.4 | 20.4 | 49.3 |
-| ที่ดิน | accept | 12 | 2.6 | 3.0 | 83.3 |
-| ที่ดิน | defer | 7 | 1.5 | 30.7 | 42.9 |
-| ที่ดิน | reject | 450 | 95.9 | 34.3 | 31.6 |
-| บ้านเดี่ยว | accept | 534 | 27.9 | 16.0 | 59.6 |
-| บ้านเดี่ยว | defer | 468 | 24.4 | 15.7 | 58.8 |
-| บ้านเดี่ยว | reject | 914 | 47.7 | 25.4 | 41.1 |
+| all (`__default__`) | accept | 10,131 | 63.0 | 9.5 | 80.2 |
+| all (`__default__`) | defer | 2,550 | 15.9 | 11.9 | 72.5 |
+| all (`__default__`) | reject | 3,390 | 21.1 | 19.2 | 51.8 |
+| คอนโด | accept | 8,529 | 75.7 | 8.8 | 83.6 |
+| คอนโด | defer | 1,599 | 14.2 | 10.6 | 79.9 |
+| คอนโด | reject | 1,139 | 10.1 | 14.7 | 64.1 |
+| ทาวน์เฮ้าส์ | accept | 638 | 37.4 | 15.0 | 62.1 |
+| ทาวน์เฮ้าส์ | defer | 366 | 21.5 | 14.9 | 63.4 |
+| ทาวน์เฮ้าส์ | reject | 700 | 41.1 | 17.8 | 55.1 |
+| ที่ดิน | accept | 13 | 2.9 | 4.1 | 76.9 |
+| ที่ดิน | defer | 12 | 2.7 | 26.6 | 33.3 |
+| ที่ดิน | reject | 419 | 94.4 | 36.0 | 28.6 |
+| บ้านเดี่ยว | accept | 951 | 35.8 | 14.9 | 62.6 |
+| บ้านเดี่ยว | defer | 573 | 21.6 | 15.5 | 58.6 |
+| บ้านเดี่ยว | reject | 1,132 | 42.6 | 22.5 | 45.8 |
 
 The per-type rows use the one pair above, so they show how the shared
-thresholds behave inside each type. The land accept group (12 rows) is too
+thresholds behave inside each type. The land accept group (13 rows) is too
 small to read.
 
 **Sub-district dropdown**
 
 | segment | label | n | share % | MdAPE % | within ±20% % |
 |---|---|---|---|---|---|
-| all (`__default__`) | defer | 160 | 0.9 | 19.2 | 50.6 |
-| all (`__default__`) | reject | 17,648 | 99.1 | 21.9 | 46.2 |
+| all (`__default__`) | defer | 219 | 1.0 | 20.6 | 48.4 |
+| all (`__default__`) | reject | 22,707 | 99.0 | 22.4 | 45.7 |
 
-There is no accept row because alpha is null. The dropdown's one-row defer group
-in detached houses is too small to read.
+There is no accept row because alpha is null. The dropdown's defer group (219
+rows, 19 of them in detached houses) is too small to read.
 
-On the map-click test fold the accept group is the most accurate (79.9% within
-±20%, against 48.1% for reject), which suggests the score separates the listings
+On the map-click test fold the accept group is the most accurate (80.2% within
+±20%, against 51.8% for reject), which suggests the score separates the listings
 the model prices well from those it prices poorly. The accept group sits just
-under the 80% target: this is consistent with the threshold being selected on
+above the 80% target: this is consistent with the threshold being selected on
 the calibration fold (the lowest cut reaching 80% there) plus sampling variation
 on one test fold.
 
@@ -283,27 +363,27 @@ look more reliable than an unseen one.
 ### Pin decisions
 
 `ml/score_listings.py` scores every pin in `public/listings.json` through the
-API in-process and writes `public/decisions.json`. The last run printed accept
-533, defer 365, reject 1,005 and skipped 207 (pins the API could not score).
+API in-process and writes `public/decisions.json`. It currently holds 1,903 decisions:
+accept 564, defer 306, reject 1,033.
 Re-run it after retraining or refreshing the listings.
 
 ## Explaining each estimate (SHAP)
 
 `ml/shap_report.py` explains the served blend on the test fold's click view
-(13,928 rows, the app's map-click input) and writes `models/shap_metrics.json`
+(16,071 rows, the app's map-click input) and writes `models/shap_metrics.json`
 and `metrics.json["shap"]`.
 
 **Method.** Each of the three models (CatBoost, LightGBM, XGBoost) gives its
 native SHAP values, in log price-per-sqm (the model target), so
 base + Σφ reproduces each model's prediction exactly. The served ensemble
-blends them with the bundle weights 0.8 / 0.1 / 0.1 in log price-per-sqm.
-The 43 features fall into six groups:
+blends them with the bundle weights 0.55 / 0.15 / 0.30 in log price-per-sqm.
+The 47 features fall into six groups:
 
 | group | features |
 |---|---|
-| location | province, district, sub_district, province_ppsqm, district_ppsqm, dt_ppsqm, dt_n, dt_iqr, sd_ppsqm, sd_n, latitude, longitude, transit_m, geo1_ppsqm, geo1_n, geo2_ppsqm, geo2_n, knn_ppsqm, knn_dist_m |
+| location | province, district, sub_district, province_ppsqm, district_ppsqm, dt_ppsqm, dt_n, dt_iqr, sd_ppsqm, sd_n, latitude, longitude, transit_m, geo1_ppsqm, geo1_n, geo2_ppsqm, geo2_n, knn_ppsqm, knn_sz_ppsqm, knn_sz_dist_m, knn_iqr, knn_dist_m |
 | comparables | band_ppsqm, band_n, comp_ppsqm, comp_n, comp_age, comp_gap, comp2_ppsqm, comp2_n, nn_ppsqm, nn_dist |
-| size | area_sqm, log_area, area_per_unit, n_units |
+| size | area_sqm, log_area, area_per_unit, n_units, proj_area_ratio |
 | unit | bedrooms, bathrooms, building_age |
 | type_project | collateral_type, type_ppsqm, prov_type_ppsqm, estate, proj_ppsqm, proj_n |
 | time | year |
@@ -314,24 +394,24 @@ group's contribution to the model's estimate, as a percentage.
 
 `pct_equiv` is a per-group typical magnitude, **not a share of the price**. Each
 group is measured on its own, so values are not capped at 100% and do not sum to
-anything meaningful. Land's 115.4% and 156.4% are above 100 for that reason. The
-`__default__` row sums to 95.8 (15.4 + 11.5 + 6.6 + 1.3 + 60.2 + 0.8), which is
+anything meaningful. Land's location (105.2%) and type_project (158.0%) are above 100 for that reason.
+The `__default__` row sums to 91.0 (15.2 + 11.8 + 6.9 + 1.0 + 54.5 + 1.6), which is
 close to 100 only by coincidence.
 
 **Importance per segment.** Mean |φ_g| (log units, 3 dp) and pct_equiv (1 dp), on the
-test fold. Segments are `__default__` (all 13,928 rows) plus each property type
+test fold. Segments are `__default__` (all 16,071 rows) plus each property type
 with at least 200 rows.
 
 | segment | n | location | comparables | size | unit | type_project | time |
 |---|---|---|---|---|---|---|---|
-| __default__ | 13,928 | 0.143 (15.4%) | 0.109 (11.5%) | 0.064 (6.6%) | 0.013 (1.3%) | 0.471 (60.2%) | 0.008 (0.8%) |
-| คอนโด | 10,158 | 0.115 (12.1%) | 0.087 (9.1%) | 0.031 (3.2%) | 0.013 (1.3%) | 0.446 (56.2%) | 0.007 (0.7%) |
-| ทาวน์เฮ้าส์ | 1,385 | 0.204 (22.6%) | 0.165 (17.9%) | 0.120 (12.7%) | 0.014 (1.4%) | 0.607 (83.5%) | 0.010 (1.0%) |
-| ที่ดิน | 469 | 0.767 (115.4%) | 0.382 (46.5%) | 0.357 (43.0%) | 0.014 (1.4%) | 0.941 (156.4%) | 0.014 (1.4%) |
-| บ้านเดี่ยว | 1,916 | 0.099 (10.4%) | 0.118 (12.6%) | 0.122 (13.0%) | 0.013 (1.3%) | 0.391 (47.9%) | 0.011 (1.1%) |
+| __default__ | 16,071 | 0.142 (15.2%) | 0.112 (11.8%) | 0.067 (6.9%) | 0.010 (1.0%) | 0.435 (54.5%) | 0.016 (1.6%) |
+| คอนโด | 11,267 | 0.121 (12.9%) | 0.077 (8.1%) | 0.044 (4.5%) | 0.008 (0.9%) | 0.394 (48.3%) | 0.016 (1.6%) |
+| ทาวน์เฮ้าส์ | 1,704 | 0.182 (19.9%) | 0.218 (24.3%) | 0.096 (10.1%) | 0.015 (1.5%) | 0.634 (88.5%) | 0.007 (0.7%) |
+| ที่ดิน | 444 | 0.719 (105.2%) | 0.457 (57.9%) | 0.293 (34.0%) | 0.026 (2.6%) | 0.948 (158.0%) | 0.016 (1.6%) |
+| บ้านเดี่ยว | 2,656 | 0.107 (11.3%) | 0.132 (14.2%) | 0.108 (11.4%) | 0.010 (1.0%) | 0.394 (48.4%) | 0.022 (2.2%) |
 
-The n column is the test-fold row count per segment (`metrics.json` `test_coverage`,
-same click view and the same 200-row rule).
+The n column is the test-fold row count per segment (the click view, with the
+200-row minimum used by `shap_report.py`).
 
 Type_project dominates everywhere. Land (ที่ดิน) has the largest effects of
 any segment, which may reflect its thin comparables and its sensitivity to
@@ -360,12 +440,12 @@ one rank change at most.
 | location | 2 | 1.000 | 2 | 2 |
 | comparables | 3 | 1.000 | 3 | 3 |
 | size | 4 | 1.000 | 4 | 4 |
-| unit | 5 | 1.000 | 5 | 5 |
-| time | 6 | 1.000 | 6 | 6 |
+| time | 5 | 1.000 | 5 | 5 |
+| unit | 6 | 1.000 | 6 | 6 |
 
 **What the bootstrap does and does not show.** It resamples the test rows with
 the three models held fixed, so it measures only the sampling noise of the mean
-|φ_g| over about 13.9k rows. It says nothing about variance from refitting (other
+|φ_g| over about 16.1k rows. It says nothing about variance from refitting (other
 training data, seeds, CV folds). The 1.000 retention values are therefore weak
 evidence of stability. The three models were also trained on the same data with
 correlated learners, so their agreement (ρ 0.943 to 1.000) is not independent
@@ -477,6 +557,7 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 .venv/bin/python cv.py                # ~45 min, spatial + temporal CV
 .venv/bin/python build_location_map.py
 .venv/bin/python projects.py          # village/condo index and grades
+.venv/bin/python evaluate.py <config> [--quick] [--against <config>]   # validation-only experiment, logs to models/experiments.jsonl
 .venv/bin/python -m pytest test_pipeline.py test_evaluation.py -q
 ```
 
@@ -493,8 +574,10 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 | `eval_breakdown.py` | accuracy by type, province, area, value band |
 | `estate.py` | in/out of a housing estate, premium, grade bands |
 | `projects.py` | project index and grades → models/projects.json |
+| `evaluate.py` | validation harness and acceptance rule for a feature config; logs to models/experiments.jsonl |
+| `progress.py` | terminal step progress `[n/N] ▶ / ✓` with % and ETA |
 | `api.py` | Flask serving layer |
-| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 48 passed, 1 skipped) |
+| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 140 passed) |
 
 ## Limits worth repeating
 
