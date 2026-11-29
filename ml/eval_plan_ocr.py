@@ -7,11 +7,13 @@ spill out of their room or overlap another label) are counted separately, so
 layout failures are not mistaken for OCR failures.
 
 Usage: python eval_plan_ocr.py [--n 40] [--live K]
-  --live K is reserved for Task 4 (AI-only vs AI+OCR comparison, K <= 3).
+  --live K runs only the live comparison (AI-only vs AI+OCR) on K <= 2 plans,
+  which costs 2 model calls per plan. Calls are never retried.
 """
 import argparse
 import io
 import json
+import os
 import re
 import statistics
 import sys
@@ -20,10 +22,14 @@ from pathlib import Path
 
 import make_test_plans as mtp
 import plan_ocr
+import plan_reader
+from plan_reader import PlanError
 from plan_text import loose_match
 
 RESULTS_PATH = Path(__file__).resolve().parent / "train_logs" / "plan_ocr_eval.json"
-LIVE_CAP = 3
+LIVE_CAP = 2
+LIVE_BASE_SEED = 1000
+LIVE_SPACING_S = 2.0
 HIGH_CONF = 0.90
 STRICT_DIM = re.compile(
     r"^\s*(\d{1,2}[.,]\d{1,2})\s*[xX×*]\s*(\d{1,2}[.,]\d{1,2})\s*(ม\.?|m\.?)?\s*$"
@@ -123,6 +129,126 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
     }
 
 
+def total_area(rooms) -> float:
+    return sum(r["width_m"] * r["length_m"] for r in rooms)
+
+
+def area_error(returned_total: float, truth_total: float):
+    """|returned - truth| / truth as a fraction, or None when the truth is empty."""
+    if not truth_total:
+        return None
+    return abs(returned_total - truth_total) / truth_total
+
+
+def match_rooms(truth_rooms, returned_rooms) -> list[tuple[int, int]]:
+    """Greedy one-to-one pairs (truth index, returned index), in truth order."""
+    used: set[int] = set()
+    pairs = []
+    for ti, truth in enumerate(truth_rooms):
+        for ri, got in enumerate(returned_rooms):
+            if ri not in used and loose_match(truth["name"], got["name"]):
+                used.add(ri)
+                pairs.append((ti, ri))
+                break
+    return pairs
+
+
+def room_errors(truth_rooms, returned_rooms) -> dict:
+    """Per-room area errors (fractions) over matched rooms, and their median."""
+    pairs = match_rooms(truth_rooms, returned_rooms)
+    errors = []
+    for ti, ri in pairs:
+        truth_area = truth_rooms[ti]["width_m"] * truth_rooms[ti]["length_m"]
+        if truth_area <= 0:
+            continue
+        got = returned_rooms[ri]["width_m"] * returned_rooms[ri]["length_m"]
+        errors.append(abs(got - truth_area) / truth_area)
+    median = statistics.median(errors) if errors else None
+    return {"matched": len(pairs), "median_err": median, "errors": errors}
+
+
+def _pct(fraction):
+    return None if fraction is None else round(100 * fraction, 2)
+
+
+def score(truth: dict, result: dict) -> dict:
+    """Metrics for one read against its truth; percentages rounded to 2 dp."""
+    returned = result.get("rooms", [])
+    truth_rooms = truth["rooms"]
+    rooms = room_errors(truth_rooms, returned)
+    sources = result.get("sources", {})
+    return {
+        "area_err_pct": _pct(area_error(total_area(returned), total_area(truth_rooms))),
+        "rooms_returned": len(returned),
+        "rooms_truth": len(truth_rooms),
+        "matched": rooms["matched"],
+        "median_room_err_pct": _pct(rooms["median_err"]),
+        "sources_floor_sizes": sources.get("floor_sizes"),
+        "sources": sources,
+    }
+
+
+def run_live(k: int, *, read, pause) -> list[dict]:
+    """AI-only then AI+OCR on each of K plans. One call per attempt, never retried."""
+    records = []
+    calls = 0
+    for seed in range(LIVE_BASE_SEED, LIVE_BASE_SEED + k):
+        img, truth = mtp.make_plan(seed, floors=1, vertical_dims=False,
+                                   font_px=22, degrade=False)
+        png = _png_bytes(img)
+        record = {"seed": seed,
+                  "truth": {"rooms": truth["rooms"], "floor_sizes": truth["floor_sizes"]},
+                  "runs": []}
+        modes = (("ai", {"ocr": lambda b: []}), ("ai+ocr", {}))
+        for mode, kwargs in modes:
+            if calls:
+                pause(LIVE_SPACING_S)
+            calls += 1
+            try:
+                result = read(png, "image/png", **kwargs)
+                run = {"seed": seed, "mode": mode, "error": None,
+                       "metrics": score(truth, result), "raw": result}
+            except PlanError as e:
+                run = {"seed": seed, "mode": mode, "error": e.code,
+                       "metrics": None, "raw": None}
+            record["runs"].append(run)
+        records.append(record)
+    return records
+
+
+def write_results(path: Path, updates: dict) -> None:
+    """Merge updates into the JSON file at path, keeping keys not named in updates."""
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data.update(updates)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def print_live_table(records: list[dict]) -> None:
+    header = (f'{"plan":<8}{"mode":<8}{"area_err%":>11}{"rooms r/t":>12}'
+              f'{"matched":>9}{"median_err%":>13}{"floor_sizes":>13}')
+    print(header)
+    print("-" * len(header))
+    for rec in records:
+        for run in rec["runs"]:
+            m = run["metrics"]
+            if m is None:
+                print(f'{rec["seed"]:<8}{run["mode"]:<8}  error: {run["error"]}')
+                continue
+            rooms = f'{m["rooms_returned"]}/{m["rooms_truth"]}'
+            print(f'{rec["seed"]:<8}{run["mode"]:<8}{_fmt(m["area_err_pct"]):>11}'
+                  f'{rooms:>12}{m["matched"]:>9}{_fmt(m["median_room_err_pct"]):>13}'
+                  f'{str(m["sources_floor_sizes"]):>13}')
+    for rec in records:
+        for run in rec["runs"]:
+            if run["metrics"] is not None:
+                print(f'  {run["seed"]} {run["mode"]} sources: {run["metrics"]["sources"]}')
+
+
+def _fmt(value) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
+
+
 def print_table(rows):
     header = (f'{"variant":<22}{"floor_dim%":>11}{"hiconf%":>9}{"room_dim%":>11}'
               f'{"name_strict%":>14}{"name_tol%":>11}{"collide":>9}{"s/img":>8}')
@@ -145,7 +271,14 @@ def main(argv=None):
     if args.live < 0 or args.live > LIVE_CAP:
         parser.error(f"--live must be between 0 and {LIVE_CAP}")
     if args.live > 0:
-        sys.exit("live comparison arrives in Task 4")
+        plan_reader.load_env()
+        if not os.environ.get("TOKENME_API_KEY", "").strip():
+            sys.exit("TOKENME_API_KEY is missing; set it in the repo-root .env. No calls made.")
+        records = run_live(args.live, read=plan_reader.read_plan, pause=time.sleep)
+        print_live_table(records)
+        write_results(RESULTS_PATH, {"live": records})
+        print(f"\nwrote {RESULTS_PATH}")
+        return
     if not plan_ocr.available():
         sys.exit("OCR model or onnxruntime missing; run fetch_ocr.py first")
 
@@ -154,9 +287,7 @@ def main(argv=None):
         rows.append(eval_variant(vertical, font_px, degrade, args.n))
     print_table(rows)
 
-    RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    RESULTS_PATH.write_text(json.dumps({"n": args.n, "variants": rows}, indent=2),
-                            encoding="utf-8")
+    write_results(RESULTS_PATH, {"n": args.n, "variants": rows})
     print(f"\nwrote {RESULTS_PATH}")
 
 
