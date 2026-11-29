@@ -1,8 +1,28 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Logger, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
+import { fetchFailureReason, shouldAutoFetchOcr } from './ocr-autofetch';
+
+// One synchronous download of the floor-plan OCR model. Failure (offline, for
+// example) only warns: the API still starts and floor-plan reads use the AI alone.
+function fetchOcrModel(python: string, ml: string, logger: Logger): void {
+  logger.info('[model-api] downloading the floor-plan OCR model once (ml/fetch_ocr.py)...');
+  try {
+    execFileSync(python, ['fetch_ocr.py'], {
+      cwd: ml,
+      timeout: 120_000,
+      stdio: 'pipe',
+      encoding: 'utf-8',
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+    });
+    logger.info('[model-api] floor-plan OCR model ready');
+  } catch (err) {
+    const reason = fetchFailureReason(err);
+    logger.warn(`[model-api] OCR model not downloaded (${reason}); floor-plan reads use the AI only. Run: python ml/fetch_ocr.py`);
+  }
+}
 
 // `npm run dev` also starts the Flask model API (ml/api.py) on 127.0.0.1:3030,
 // so the app never shows "ต่อกับ Model API ไม่ได้" just because it was not started.
@@ -23,6 +43,10 @@ function modelApi(): Plugin {
       if (!existsSync(`${ml}/models/ensemble.joblib`)) {
         server.config.logger.warn('[model-api] ml/models/ensemble.joblib missing - run ml/train_models.py first');
         return;
+      }
+      const ocrModel = `${ml}/models/ocr/OpenThai2.1-OCR-Text/det.onnx`;
+      if (shouldAutoFetchOcr(process.env, existsSync(`${ml}/${venv}`), existsSync(ocrModel))) {
+        fetchOcrModel(python, ml, server.config.logger);
       }
       proc = spawn(python, ['api.py'], {
         cwd: ml,

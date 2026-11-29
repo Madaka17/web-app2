@@ -561,6 +561,147 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 .venv/bin/python -m pytest test_pipeline.py test_evaluation.py -q
 ```
 
+## Floor-plan OCR
+
+The plan reader can also read the plan's printed text with OCR and give the
+readings to the vision AI as hints. The OCR pass is optional.
+
+### Setup
+
+OpenThai 2.1 OCR Text (iApp, `iapp/OpenThai2.1-OCR-Text-20261118`, revision
+v2.1.4, Apache-2.0, about 6.6 MB), run with ONNX Runtime on CPU.
+
+Install the OCR dependencies (onnxruntime, opencv, and the rest of the ml requirements) from the repo root:
+
+```bash
+pip install -r ml/requirements.txt
+```
+
+The model is fetched for you. `npm run dev` downloads it once when the ml venv exists
+and the model is missing, and `deploy/start-public.cmd` does the same before it starts
+the API. It lands in `ml/models/ocr/` (gitignored). If the download fails (offline, for
+example), the app still starts and the reader works exactly as before (AI only). To
+fetch it by hand, run `python fetch_ocr.py` from `ml/`.
+
+Set `PLAN_OCR_AUTOFETCH=0` to turn off the automatic download in both places.
+
+When the API starts it logs exactly one line saying whether OCR is on:
+
+```
+INFO plan OCR ready (OpenThai 2.1, <dir>)
+WARNING plan OCR unavailable: model missing; floor-plan reads use the AI only. Run: python fetch_ocr.py
+```
+
+The reason is either `model missing` or `onnxruntime not installed`.
+
+### What it does
+
+| step | what happens |
+|---|---|
+| read | the plan's text is read twice, at 0° and 90°, so vertical labels are caught |
+| hints | the readings go into the vision-AI prompt: high-confidence floor sizes, other `W x L` dims and Thai labels, each with its confidence, capped at 2,000 characters |
+| candidates | a `W x L` read at confidence ≥ 0.90 with sides of 3–60 m is a candidate floor size. A candidate that matches a printed room's `W x L` within 2% (either orientation) is a room label and is dropped. Candidates within 2% of each other (dims and area) count once |
+| floor size | for each AI floor size, the candidates whose area is within [0.8, 1.25] of the AI floor area and at least 0.95 × that floor's AI room total qualify. Each candidate is used at most once, closest area first. The rooms on an overridden floor are rescaled to the OCR area |
+| ambiguous | if two or more candidates qualify for one floor, that floor is not overridden |
+| no AI floor size | one-floor houses only, and only the largest dimension read. It must be within 0.4–2.5× the AI room total and not below it (upscale only). Multi-floor houses are never overridden without AI floor sizes |
+| floors without a floor field | if the house has more than one floor and any AI room has no floor, no override is made |
+
+The response gains `sources` = {floor_sizes: ocr|ai, ocr_lines, ocr:
+ok|unavailable|error|timeout, floor_override}. `floor_override` lists each
+applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
+`floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
+Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
+as `{skipped: "rooms_without_floor"}`. It is `[]` when nothing happened. The
+cache version is 3, so reads cached under the older matching are dropped. OCR
+text is sent only inside the existing tokenme request.
+
+Floor-size overrides are rare by design. In the controller's check on a 2-floor
+plan where the AI was 10% small, nothing was overridden: floor 1's overall
+dimension was not read, and floor 2 was ambiguous with a floor-1 room dimension.
+The main contribution of OCR is therefore the text hints in the prompt, and their
+value is not yet measured.
+
+### Read rates on synthetic plans
+
+Measured with `make_test_plans.py` and `eval_plan_ocr.py --n 20` (160 images).
+Degraded = JPEG q60 + noise + 0.6× downscale. Layout variants: horizontal and
+vertical room dimensions, 14 and 22 px fonts.
+
+| variant | floor dim | floor dim ≥0.90 | room dim | name strict (all) | name strict (mark-free) | name tolerant | label collisions | s/img |
+|---|---|---|---|---|---|---|---|---|
+| horizontal, 14px, clean | 100.0 | 93.3 | 100.0 | 64.4 | 96.2 | 100.0 | 0 | 2.66 |
+| horizontal, 14px, degraded | 96.7 | 56.7 | 94.1 | 57.4 | 82.7 | 86.1 | 0 | 2.28 |
+| horizontal, 22px, clean | 100.0 | 86.7 | 88.1 | 66.3 | 100.0 | 98.0 | 9 | 1.17 |
+| horizontal, 22px, degraded | 100.0 | 96.7 | 92.1 | 66.3 | 100.0 | 98.0 | 9 | 2.12 |
+| vertical, 14px, clean | 100.0 | 96.7 | 99.0 | 66.3 | 96.2 | 97.0 | 1 | 1.76 |
+| vertical, 14px, degraded | 100.0 | 53.3 | 91.1 | 54.5 | 76.9 | 81.2 | 1 | 1.78 |
+| vertical, 22px, clean | 100.0 | 90.0 | 67.3 | 65.3 | 98.1 | 97.0 | 35 | 1.05 |
+| vertical, 22px, degraded | 100.0 | 90.0 | 68.3 | 65.3 | 98.1 | 95.0 | 35 | 2.08 |
+
+The table is for the default `preproc="upscale"`: a 2x re-read when the first
+pass finds no text or its median line box is under 22 px. Before this, the
+default read the raw image (`preproc="none"`, baseline in the same run). Denoise
+and denoise+upscale were tried and rejected: each lost more than 2 points on
+some variant's hi-conf floor dim. With `--upload-sim` (the frontend's 1600 px,
+JPEG q85 transform), the upscale gains on degraded 14 px plans are smaller
+(horizontal hi-conf 46.7%, mark-free 78.8%; vertical degraded floor dim 96.7%).
+
+- Synthetic plans are drawn with Pillow's BASIC layout, because this machine's
+  Pillow has no raqm. BASIC drops stacked Thai marks (a tone mark or sara am on the
+  same consonant), so ที่จอดรถ is drawn as ทีจอดรถ. The plans are wrong, not the OCR.
+  An earlier reading that the OCR drops tone and vowel marks was mostly this artefact.
+- "name strict (mark-free)" counts only names that BASIC draws correctly (no
+  tone mark or sara am), so it is the trustworthy OCR fidelity figure. The room
+  names are now บันได, โถง, ครัว, ระเบียง and others that BASIC draws; the
+  generator flags each label with `marks_ok`. Installing raqm makes every name
+  count.
+- Some low room-dim rates come from labels colliding in the synthetic layout,
+  not from OCR.
+
+### Live comparison
+
+`eval_plan_ocr.py --live 2`: 2 synthetic plans, 4 tokenme calls, run on
+2026-11-29. AI-only and AI+OCR were both exact (0.00% area error, all rooms
+found and matched). AI+OCR took its floor sizes from OCR.
+
+This test cannot show an OCR benefit. The synthetic plans print every room's
+`W x L`, so the vision AI already reads them perfectly. The benefit is
+unproven. It is expected on plans where the AI misjudges sizes (the reason for
+the existing scale-up), but that is untested. Real plans have not been tested.
+
+### Live check on plans without per-room dims
+
+`eval_plan_ocr.py --live-hard 5`, run on 2026-11-29: 10 real tokenme calls, about
+$0.20. The plans are synthetic, with room names and the floor's overall dims but
+no room `W x L`. Seeds 2000–2004, with 1 floor for even seeds and 2 for odd;
+font 18.
+
+| plan | floors | area err % ai → ai+ocr | median matched-room err % ai → ai+ocr |
+|---|---|---|---|
+| 2000 | 1 | 10.89 → 10.06 | 6.54 → 6.32 |
+| 2001 | 2 | 1.74 → 0.07 | 12.11 → 2.10 |
+| 2002 | 1 | 0.00 → 0.00 | 6.52 → 1.69 |
+| 2003 | 2 | 1.03 → 2.51 | 18.39 → 22.20 |
+| 2004 | 1 | 0.00 → 0.00 | 8.71 → 8.71 |
+
+- Mean area error: 2.73% → 2.53%.
+- Median matched-room error across 25 rooms: 12.11% → 6.43%.
+- Rooms found: all of them in both modes.
+
+Room sizes improved on 3 plans, stayed the same on 1 and got worse on 1. Every
+floor-size override was a no-op (OCR area equal to AI area), because the AI already
+read the printed overall dims correctly, so the likely source of any gain is the OCR
+text hints in the prompt. The sample is small (5 plans, 25 rooms), and the AI's own
+run-to-run variance was not measured, so part of the difference may be noise.
+
+### Limits
+
+- Printed text only.
+- Small text on degraded images reads about 75–78%, and only half of it is
+  high-confidence.
+- Engine reads are serialised behind a lock (about 0.3–1.4 s per image).
+- OCR is not interrupted mid-pass; its time budget only skips the 90° pass.
+
 ## Files
 
 | | |
@@ -577,7 +718,15 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 | `evaluate.py` | validation harness and acceptance rule for a feature config; logs to models/experiments.jsonl |
 | `progress.py` | terminal step progress `[n/N] ▶ / ✓` with % and ETA |
 | `api.py` | Flask serving layer |
-| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 140 passed) |
+| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 315 passed) |
+| `plan_ocr.py` | floor-plan OCR pass: 0°/90° reads, AI hints, floor-size override, cache version 3 |
+| `fetch_ocr.py` | downloads the OpenThai OCR model to `ml/models/ocr/` |
+| `plan_text.py` | OCR text helpers, including `loose_match` (ignores Thai tone and vowel marks) |
+| `make_test_plans.py` | synthetic floor-plan images with known sizes (horizontal/vertical, 14/22 px, clean/degraded) |
+| `eval_plan_ocr.py` | OCR read-rate evaluation (`--n`) and the live AI-only vs AI+OCR check (`--live`) |
+| `test_plan_ocr.py` | tests for `plan_ocr.py` |
+| `test_eval_plan_ocr.py` | tests for `eval_plan_ocr.py` |
+| `test_make_test_plans.py` | tests for `make_test_plans.py` |
 
 ## Limits worth repeating
 

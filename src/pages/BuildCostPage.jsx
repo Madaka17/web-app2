@@ -6,7 +6,7 @@ import Footer from '../components/Footer.jsx';
 import {
   CATEGORIES, DEFAULT_SETTINGS, NOT_INCLUDED_TH, PRESETS, PRICE_SOURCE, ROOM_TYPES, estimate, toCsv,
 } from '../lib/buildCost';
-import { PlanReadError, readPlan } from '../lib/planApi';
+import { PlanReadError, appliedOverrides, readPlan } from '../lib/planApi';
 
 const EMPTY_ROOM = { name: '', type: 'bedroom', width_m: 3, length_m: 3 };
 const ERROR_KEYS = new Set(['bad_image', 'limit_ip', 'limit_day', 'busy', 'config', 'unreadable', 'upstream']);
@@ -67,11 +67,14 @@ export default function BuildCostPage() {
   const [reading, setReading] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState(null);
+  // What the reader produced, kept apart from plan so it never reaches the estimate or the CSV.
+  const [sources, setSources] = useState(null);
   const abort = useRef(null);
 
   useEffect(() => () => abort.current?.abort(), []);
 
   const result = useMemo(() => (plan ? estimate(plan, settings, selection) : null), [plan, settings, selection]);
+  const overrides = useMemo(() => appliedOverrides(sources), [sources]);
 
   const onFile = async (file) => {
     if (!file) return;
@@ -79,12 +82,14 @@ export default function BuildCostPage() {
     const controller = new AbortController();
     abort.current = controller;
     setError(null);
+    setSources(null);
     setReading(true);
     setSeconds(0);
     try {
       const read = await readPlan(file, controller.signal, setSeconds);
-      const { floors: f, ...rest } = read;
+      const { floors: f, sources: s, ...rest } = read;
       setFloors(f);
+      setSources(s ?? null);
       setPlan(rest);
     } catch (e) {
       if (e.name !== 'AbortError') setError(e instanceof PlanReadError ? e.code : 'upstream');
@@ -100,6 +105,7 @@ export default function BuildCostPage() {
 
   const manual = () => {
     setError(null);
+    setSources(null);
     setFloors(1);
     setPlan({ rooms: [{ ...EMPTY_ROOM, name: t('rt_living'), type: 'living', width_m: 4, length_m: 4 }], doors: 1, windows: 1, exterior_wall_m: 16, interior_wall_m: 0 });
   };
@@ -169,6 +175,19 @@ export default function BuildCostPage() {
             <Card title={t('bcStep2')} className="print:hidden">
               <p className="mb-3 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900"><AlertTriangle size={16} className="shrink-0" /> {t('bcCheckWarn')}</p>
               {floors > 1 && <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{t('bcFloorsWarn')}</p>}
+              {overrides.length > 0 && (
+                <div className="mb-3 rounded-xl bg-surface-2 px-3 py-2 text-sm text-ink-primary">
+                  <p className="font-semibold">{t('bcOcrHead')}</p>
+                  {overrides.map((o, i) => (
+                    <p key={`${o.floor}-${i}`}>
+                      {t('bcOcrFloor')
+                        .replace('{n}', String(o.floor))
+                        .replace('{ai}', o.ai_area.toFixed(1))
+                        .replace('{ocr}', o.ocr_area.toFixed(1))}
+                    </p>
+                  ))}
+                </div>
+              )}
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[560px] text-sm">
                   <thead>

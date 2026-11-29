@@ -8,8 +8,39 @@ const LONG_EDGE = 1600;
 const POLL_MS = 3000;
 const GIVE_UP_MS = 240_000;
 
+/** One floor whose size the OCR reader changed, in square metres. */
+export interface FloorOverride {
+  floor: number;
+  ai_area: number;
+  ocr_area: number;
+  basis: "floor_size" | "rooms";
+}
+
+/** A floor the reader looked at but did not change. */
+export interface FloorOverrideSkipped {
+  floor?: number;
+  skipped: string;
+}
+
+/** How the read was produced. Optional: older APIs and cached reads omit it. */
+export interface PlanSources {
+  floor_sizes: "ocr" | "ai";
+  ocr_lines: number;
+  ocr: "ok" | "unavailable" | "error" | "timeout";
+  floor_override?: Array<FloorOverride | FloorOverrideSkipped>;
+}
+
 export interface ReadPlan extends Plan {
   floors: number;
+  sources?: PlanSources;
+}
+
+/** The floor-size overrides that were applied (skipped entries removed). */
+export function appliedOverrides(sources: PlanSources | null | undefined): FloorOverride[] {
+  return (sources?.floor_override ?? []).filter(
+    (e): e is FloorOverride =>
+      !("skipped" in e) && Number.isFinite(e.ai_area) && Number.isFinite(e.ocr_area),
+  );
 }
 
 /** Error code from the API, or "network". The page maps it to a message. */
