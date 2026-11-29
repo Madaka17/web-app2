@@ -589,12 +589,15 @@ def test_two_floors_without_ai_floor_sizes_never_overrides():
         assert sources["floor_sizes"] == "ai" and sources["floor_override"] == []
 
 
-def test_without_ai_floor_sizes_ocr_must_be_at_least_80_percent_of_the_rooms():
+def test_without_ai_floor_sizes_the_override_only_scales_up():
     raw = ai(floors=1, rooms=[room(10, 5), room(10, 5)])  # 100 m2 of rooms
-    _, sources = apply_hints(raw, hints_for((7.5, 10.0)))  # 75 m2, ratio 0.75
+    _, sources = apply_hints(raw, hints_for((7.5, 10.0)))  # 75 m2: the AI undercounted less than this
     assert sources["floor_sizes"] == "ai"
-    _, sources = apply_hints(raw, hints_for((9.0, 10.0)))  # 90 m2, ratio 0.9
+    _, sources = apply_hints(raw, hints_for((9.0, 10.0)))  # 90 m2: would shrink a correct answer
+    assert sources["floor_sizes"] == "ai"
+    out, sources = apply_hints(raw, hints_for((11.0, 10.0)))  # 110 m2: scale up
     assert sources["floor_sizes"] == "ocr"
+    assert sources["floor_override"][0]["basis"] == "rooms"
 
 
 def test_apply_hints_room_sized_hint_cannot_stand_in_for_the_floor():
@@ -807,3 +810,33 @@ if __name__ == "__main__":
     for t in tests:
         t()
     print(f"{len(tests)} tests passed")
+
+
+def test_rooms_basis_never_shrinks_a_correct_answer():
+    # Rooms total 100 m2 and are correct. An OCR read of 8.5 x 10 = 85 m2 must not downscale them.
+    raw = ai(floors=1, rooms=[room(10, 5), room(10, 5)])
+    out, sources = apply_hints(raw, hints_for((8.5, 10.0)))
+    assert out == raw
+    assert sources["floor_sizes"] == "ai" and sources["floor_override"] == []
+    assert room_area(clean(out)) == pytest.approx(100.0)
+
+
+def test_candidates_within_2_percent_are_deduped_before_ambiguity():
+    # Two equal floors and two reads of the same size: one deduped candidate, not an ambiguous pair.
+    raw = ai(floors=2, sizes=[(1, 10, 10), (2, 10, 10)],
+             rooms=[room(5, 5, 1), room(5, 5, 1), room(5, 5, 2), room(5, 5, 2)])
+    hints = hints_for((10.2, 10.0), (10.2, 10.0))
+    first = apply_hints(raw, hints)
+    assert first == apply_hints(raw, hints)  # deterministic
+    out, sources = first
+    assert sources["floor_override"] == [{"floor": 1, "ai_area": 100.0, "ocr_area": 102.0, "basis": "floor_size"}]
+    assert floor_total(out, 2) == pytest.approx(50)  # the unmatched floor keeps its AI rooms
+
+
+def test_floors_over_one_with_a_floorless_room_skip_all_overrides():
+    raw = ai(floors=2, sizes=[(1, 14, 10), (2, 6, 8)],
+             rooms=[room(3, 3), room(5, 5, 2)])  # the first room has no floor
+    out, sources = apply_hints(raw, hints_for((14.3, 10.4), (6.0, 8.0)))
+    assert out == raw
+    assert sources["floor_sizes"] == "ai"
+    assert sources["floor_override"] == [{"skipped": "rooms_without_floor"}]

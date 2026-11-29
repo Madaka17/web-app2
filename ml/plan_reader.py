@@ -66,10 +66,9 @@ OCR_LABEL_CONF = 0.80
 OCR_SIDE_RANGE = (3.0, 60.0)
 # An OCR size replaces an AI floor only if OCR area / AI area is in this range.
 OCR_MATCH_RATIO = (0.8, 1.25)
-# With no AI floor_sizes, an OCR size must also be in this range of the AI room total,
-# and at least OCR_MIN_ROOM_SHARE of it, so a room dim cannot be taken for a floor.
+# With no AI floor_sizes, an OCR size must be in this range of the AI room total and
+# not below it: the reader exists because the AI undercounts, so the override only scales up.
 OCR_ROOM_RATIO = (0.4, 2.5)
-OCR_MIN_ROOM_SHARE = 0.8
 # With AI floor_sizes, a candidate must cover this share of the floor's AI room total.
 OCR_FLOOR_ROOM_SHARE = 0.95
 # An OCR size within this tolerance of a printed room dim (either orientation) is a room label.
@@ -269,7 +268,7 @@ def hint_text(hints: dict) -> str:
     sections = [
         ("ขนาด W x L ที่อ่านได้ชัด (อาจเป็นขนาดชั้นหรือขนาดห้อง)",
          [f"[{f['confidence']:.2f}] {f['width_m']:.2f} x {f['length_m']:.2f}"
-                    for f in hints["floor_sizes"]]),
+          for f in hints["floor_sizes"]]),
         ("ขนาดอื่น", [f"[{d['confidence']:.2f}] {d['text']}" for d in hints["dims"][:HINT_MAX_DIMS]]),
         ("ข้อความ", [f"[{t['confidence']:.2f}] {t['text']}" for t in hints["labels"][:HINT_MAX_LABELS]]),
     ]
@@ -303,6 +302,18 @@ def _same_dims(w: float, length: float, room_w: float, room_l: float) -> bool:
     return (close(w, room_w) and close(length, room_l)) or (close(w, room_l) and close(length, room_w))
 
 
+def _dedupe(sizes: list[dict]) -> list[dict]:
+    """Keep the first of each pair of reads within ROOM_DIM_TOL on both dims and area."""
+    kept: list[dict] = []
+    for size in sizes:
+        area = size["width_m"] * size["length_m"]
+        if not any(_same_dims(size["width_m"], size["length_m"], k["width_m"], k["length_m"])
+                   and abs(area - k["width_m"] * k["length_m"]) <= ROOM_DIM_TOL * k["width_m"] * k["length_m"] + 1e-9
+                   for k in kept):
+            kept.append(size)
+    return kept
+
+
 def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
     """Apply OCR floor sizes to the model's raw answer, before clean(). Returns (raw, sources).
 
@@ -316,7 +327,7 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
     difference, each candidate used at most once.
 
     Without AI floor_sizes, one OCR size can only become floor 1 of a one-floor house.
-    It must be in OCR_ROOM_RATIO of the room total, at least OCR_MIN_ROOM_SHARE of it,
+    It must be in OCR_ROOM_RATIO of the room total and not below it (upscale only),
     and no smaller than the largest OCR dim. With more than one floor and no AI
     floor_sizes, nothing is overridden.
 
@@ -357,10 +368,15 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
     def size_area(size) -> float:
         return size["width_m"] * size["length_m"]
 
+    if floors > 1 and any(int(_num(r.get("floor"), 1, 5, 0)) == 0 for r in rooms):
+        # Without a floor on every room, the rooms cannot be assigned to floors, so no floor can be checked.
+        sources["floor_override"] = [{"skipped": "rooms_without_floor"}]
+        return out, sources
     room_dims = [(_num(r.get("width_m"), 0.5, 30, 0.5), _num(r.get("length_m"), 0.5, 30, 0.5))
                  for r in rooms]
     candidates = [size for size in ocr_sizes
                   if not any(_same_dims(size["width_m"], size["length_m"], w, l) for w, l in room_dims)]
+    candidates = _dedupe(candidates)
     if not candidates:
         return out, sources
 
@@ -391,7 +407,7 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
         dim_max = max((_dim_area(d["text"]) for d in hints.get("dims") or []), default=0.0)
         on, total = floor_rooms(1)
         if (on and area >= dim_max and OCR_ROOM_RATIO[0] <= area / total <= OCR_ROOM_RATIO[1]
-                and area >= OCR_MIN_ROOM_SHARE * total):
+                and area >= total):
             overrides[1] = (size, total, "rooms")
     if not overrides and not skipped:
         return out, sources
@@ -416,7 +432,7 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
     entries = [{"floor": f, "ai_area": round(ref, 2), "ocr_area": round(size_area(size), 2), "basis": basis}
                for f, (size, ref, basis) in overrides.items()]
     entries += [{"floor": f, "skipped": "ambiguous"} for f in skipped]
-    sources["floor_override"] = sorted(entries, key=lambda e: e["floor"])
+    sources["floor_override"] = sorted(entries, key=lambda e: e.get("floor", 0))
     return out, sources
 
 
