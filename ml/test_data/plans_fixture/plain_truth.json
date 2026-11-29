@@ -57,12 +57,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 0,
+   "font_px": 22,
    "marks_ok": true,
    "bbox": [
     376,
-    88,
+    93,
     433,
-    106
+    111
    ],
    "collides": false
   },
@@ -70,12 +71,14 @@
    "text": "14.21 x 2.29",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 0,
    "bbox": [
     336,
-    120,
+    116,
     473,
-    136
+    132
    ],
    "collides": false
   },
@@ -84,12 +87,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 1,
+   "font_px": 22,
    "marks_ok": false,
    "bbox": [
     370,
-    444,
+    449,
     439,
-    461
+    466
    ],
    "collides": false
   },
@@ -97,12 +101,14 @@
    "text": "14.21 x 11.53",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 1,
    "bbox": [
     329,
-    475,
+    470,
     480,
-    491
+    486
    ],
    "collides": false
   }

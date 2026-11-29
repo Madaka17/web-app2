@@ -35,6 +35,10 @@ MIN_ROOM_CM = 200
 MARGIN_PX = 40
 GAP_PX = 60
 WALL_PX = 3
+# Room labels keep this clear of the walls; they shrink in 2 px steps down to LABEL_MIN_PX.
+LABEL_MARGIN_PX = 4
+LABEL_MIN_PX = 10
+LABEL_GAP_PX = 4
 TEST_DATA_DIR = Path(__file__).resolve().parent / "test_data" / "plans"
 # Marks BASIC layout misplaces: sara am U+0E33 and tone marks U+0E48-U+0E4B.
 STACKED_MARKS = re.compile("[\u0e33\u0e48-\u0e4b]")
@@ -88,6 +92,20 @@ def _split_rooms(rng: random.Random, width_cm: int, length_cm: int, target: int)
     return sorted(rooms, key=lambda r: (r[1], r[0]))
 
 
+def _text_size(text, font):
+    box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font)
+    return box[2] - box[0], box[3] - box[1]
+
+
+def _vertical_box(xy, text, font):
+    """The box _draw_vertical paints for text centred on xy (rotated, 2 px pad each side)."""
+    tw, th = _text_size(text, font)
+    rw, rh = th + 4, tw + 4
+    x0 = int(xy[0] - rw / 2)
+    y0 = int(xy[1] - rh / 2)
+    return [x0, y0, x0 + rw, y0 + rh]
+
+
 def _draw_vertical(canvas, xy, text, font):
     """Draw text rotated 90 degrees, centred on xy. Returns the drawn bbox."""
     box = ImageDraw.Draw(canvas).textbbox((0, 0), text, font=font)
@@ -95,11 +113,56 @@ def _draw_vertical(canvas, xy, text, font):
     mask = Image.new("L", (tw, th), 0)
     ImageDraw.Draw(mask).text((2 - box[0], 2 - box[1]), text, font=font, fill=255)
     mask = mask.rotate(90, expand=True)
-    rw, rh = mask.size
-    x0 = int(xy[0] - rw / 2)
-    y0 = int(xy[1] - rh / 2)
-    canvas.paste((0, 0, 0), (x0, y0, x0 + rw, y0 + rh), mask)
-    return [x0, y0, x0 + rw, y0 + rh]
+    box = _vertical_box(xy, text, font)
+    canvas.paste((0, 0, 0), tuple(box), mask)
+    return box
+
+
+def _room_placement(font, name, dim, rect, rotated):
+    """Centre the name and dim labels in rect. Returns (fits, name_pos, dim_pos).
+
+    rotated=True sets the name and a rotated dim side by side; otherwise the name
+    sits above a horizontal dim. fits is False when either label box is not inside
+    rect shrunk by LABEL_MARGIN_PX on every side.
+    """
+    x0, y0, x1, y1 = rect
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    nw, nh = _text_size(name, font)
+    dw, dh = _text_size(dim, font)
+    if rotated:
+        block_w = nw + LABEL_GAP_PX + (dh + 4)
+        left = cx - block_w / 2
+        name_pos = (left + nw / 2, cy)
+        dim_pos = (left + nw + LABEL_GAP_PX + (dh + 4) / 2, cy)
+    else:
+        top = cy - (nh + LABEL_GAP_PX + dh) / 2
+        name_pos = (cx, top + nh / 2)
+        dim_pos = (cx, top + nh + LABEL_GAP_PX + dh / 2)
+    draw = ImageDraw.Draw(Image.new("L", (1, 1)))
+    name_box = _text_box(draw, name_pos, name, font)
+    dim_box = _vertical_box(dim_pos, dim, font) if rotated else _text_box(draw, dim_pos, dim, font)
+    inner = [x0 + LABEL_MARGIN_PX, y0 + LABEL_MARGIN_PX, x1 - LABEL_MARGIN_PX, y1 - LABEL_MARGIN_PX]
+    fits = _inside(name_box, inner) and _inside(dim_box, inner)
+    return fits, name_pos, dim_pos
+
+
+def _place_room_labels(font_file, font_px, name, dim, rect, rotated):
+    """Find a size and layout where a room's labels fit, or None.
+
+    Tries the requested layout at font_px, then smaller in 2 px steps down to
+    LABEL_MIN_PX. If none fits, tries the other layout (rotated dim <-> dim on a
+    second line) at LABEL_MIN_PX. Returns (size, rotated, name_pos, dim_pos).
+    """
+    for size in range(font_px, LABEL_MIN_PX - 1, -2):
+        font = ImageFont.truetype(str(FONT_DIR / font_file), size)
+        fits, name_pos, dim_pos = _room_placement(font, name, dim, rect, rotated)
+        if fits:
+            return size, rotated, name_pos, dim_pos
+    font = ImageFont.truetype(str(FONT_DIR / font_file), LABEL_MIN_PX)
+    fits, name_pos, dim_pos = _room_placement(font, name, dim, rect, not rotated)
+    if fits:
+        return LABEL_MIN_PX, not rotated, name_pos, dim_pos
+    return None
 
 
 def _degrade(img: Image.Image, seed: int) -> Image.Image:
@@ -209,24 +272,30 @@ def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degr
                 "width_m": rw / 100, "length_m": rh / 100,
                 "rect": [round(px0), round(py0), round(px1), round(py1)],
             })
-            cx = (px0 + px1) / 2
-            cy = (py0 + py1) / 2
             dim_text = f"{_fmt(rw)} x {_fmt(rh)}"
-            name_pos = (cx, cy - font_px * 0.7)
-            draw.text(name_pos, name, font=font, fill=(0, 0, 0), anchor="mm")
+            # Placed with the dim present even when room_dims is off, so the name's
+            # position does not depend on the flag.
+            placed = _place_room_labels(font_file, font_px, name, dim_text,
+                                        rooms_out[-1]["rect"], vertical_dims)
+            if placed is None:
+                # Last resort: the requested layout at full size, left flagged.
+                placed = (font_px, vertical_dims) + _room_placement(
+                    font, name, dim_text, rooms_out[-1]["rect"], vertical_dims)[1:]
+            size, rotated, name_pos, dim_pos = placed
+            label_font = font if size == font_px else ImageFont.truetype(str(FONT_DIR / font_file), size)
+            draw.text(name_pos, name, font=label_font, fill=(0, 0, 0), anchor="mm")
             labels.append({"text": name, "kind": "room_name", "vertical": False, "room": room_index,
-                           "marks_ok": marks_ok(name), "bbox": _text_box(draw, name_pos, name, font)})
+                           "font_px": size, "marks_ok": marks_ok(name),
+                           "bbox": _text_box(draw, name_pos, name, label_font)})
             if room_dims:
-                if vertical_dims:
-                    # Rotated dims sit to the right of the name so the two do not collide on purpose.
-                    name_w = draw.textlength(name, font=font)
-                    box = _draw_vertical(img, (cx + name_w / 2 + font_px, cy), dim_text, font)
+                if rotated:
+                    # Rotated dims sit beside the name, inside the same block.
+                    box = _draw_vertical(img, dim_pos, dim_text, label_font)
                 else:
-                    dim_pos = (cx, cy + font_px * 0.7)
-                    draw.text(dim_pos, dim_text, font=font, fill=(0, 0, 0), anchor="mm")
-                    box = _text_box(draw, dim_pos, dim_text, font)
+                    draw.text(dim_pos, dim_text, font=label_font, fill=(0, 0, 0), anchor="mm")
+                    box = _text_box(draw, dim_pos, dim_text, label_font)
                 labels.append({"text": dim_text, "kind": "room_dim", "vertical": vertical_dims,
-                               "room": room_index, "bbox": box})
+                               "rotated": rotated, "font_px": size, "room": room_index, "bbox": box})
 
     layout_collisions = _mark_collisions(labels, rooms_out)
 

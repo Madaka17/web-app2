@@ -81,12 +81,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 0,
+   "font_px": 18,
    "marks_ok": true,
    "bbox": [
-    57,
-    84,
-    121,
-    102
+    53,
+    102,
+    105,
+    116
    ],
    "collides": false
   },
@@ -94,26 +95,29 @@
    "text": "2.36 x 2.64",
    "kind": "room_dim",
    "vertical": true,
+   "rotated": true,
+   "font_px": 18,
    "room": 0,
    "bbox": [
-    133,
-    50,
-    153,
-    165
+    109,
+    61,
+    126,
+    156
    ],
-   "collides": true
+   "collides": false
   },
   {
    "text": "ห้องน้ำ",
    "kind": "room_name",
    "vertical": false,
    "room": 1,
+   "font_px": 18,
    "marks_ok": false,
    "bbox": [
-    260,
-    85,
-    323,
-    102
+    256,
+    102,
+    308,
+    116
    ],
    "collides": false
   },
@@ -121,26 +125,29 @@
    "text": "7.33 x 2.64",
    "kind": "room_dim",
    "vertical": true,
+   "rotated": true,
+   "font_px": 18,
    "room": 1,
    "bbox": [
-    335,
-    50,
-    355,
-    165
+    311,
+    61,
+    328,
+    156
    ],
-   "collides": true
+   "collides": false
   },
   {
    "text": "บันได",
    "kind": "room_name",
    "vertical": false,
    "room": 2,
+   "font_px": 14,
    "marks_ok": true,
    "bbox": [
-    217,
-    184,
-    269,
-    202
+    216,
+    204,
+    250,
+    214
    ],
    "collides": false
   },
@@ -148,26 +155,29 @@
    "text": "9.69 x 2.14",
    "kind": "room_dim",
    "vertical": true,
+   "rotated": true,
+   "font_px": 14,
    "room": 2,
    "bbox": [
-    280,
-    150,
-    300,
-    265
+    254,
+    171,
+    268,
+    246
    ],
-   "collides": true
+   "collides": false
   },
   {
    "text": "ห้องนอน 2",
    "kind": "room_name",
    "vertical": false,
    "room": 3,
+   "font_px": 22,
    "marks_ok": false,
    "bbox": [
-    194,
-    291,
-    291,
-    308
+    182,
+    307,
+    278,
+    324
    ],
    "collides": false
   },
@@ -175,15 +185,17 @@
    "text": "9.69 x 2.95",
    "kind": "room_dim",
    "vertical": true,
+   "rotated": true,
+   "font_px": 22,
    "room": 3,
    "bbox": [
-    303,
+    283,
     257,
-    323,
+    303,
     372
    ],
    "collides": false
   }
  ],
- "layout_collisions": 3
+ "layout_collisions": 0
 }
