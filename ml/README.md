@@ -571,12 +571,28 @@ readings to the vision AI as hints. The OCR pass is optional.
 OpenThai 2.1 OCR Text (iApp, `iapp/OpenThai2.1-OCR-Text-20261118`, revision
 v2.1.4, Apache-2.0, about 6.6 MB), run with ONNX Runtime on CPU.
 
+Install the OCR dependencies (onnxruntime, opencv, and the rest of the ml requirements) from the repo root:
+
 ```bash
-python fetch_ocr.py
+pip install -r ml/requirements.txt
 ```
 
-This downloads the model to `ml/models/ocr/` (gitignored). Without it, the
-reader works exactly as before (AI only).
+The model is fetched for you. `npm run dev` downloads it once when the ml venv exists
+and the model is missing, and `deploy/start-public.cmd` does the same before it starts
+the API. It lands in `ml/models/ocr/` (gitignored). If the download fails (offline, for
+example), the app still starts and the reader works exactly as before (AI only). To
+fetch it by hand, run `python fetch_ocr.py` from `ml/`.
+
+Set `PLAN_OCR_AUTOFETCH=0` to turn off the automatic download in both places.
+
+When the API starts it logs exactly one line saying whether OCR is on:
+
+```
+INFO plan OCR ready (OpenThai 2.1, <dir>)
+WARNING plan OCR unavailable: model missing; floor-plan reads use the AI only. Run: python fetch_ocr.py
+```
+
+The reason is either `model missing` or `onnxruntime not installed`.
 
 ### What it does
 

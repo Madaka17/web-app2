@@ -20,12 +20,19 @@ _engine = None
 _DEDUP_RADIUS_PX = 10.0
 
 
-def available() -> bool:
+def status() -> tuple[bool, str]:
+    """(True, model dir) when OCR can run; (False, reason) otherwise."""
     try:
         import onnxruntime  # noqa: F401
     except Exception:
-        return False
-    return (OCR_DIR / "det.onnx").exists()
+        return False, "onnxruntime not installed"
+    if not (OCR_DIR / "det.onnx").exists():
+        return False, "model missing"
+    return True, str(OCR_DIR)
+
+
+def available() -> bool:
+    return status()[0]
 
 
 def _get_engine():
