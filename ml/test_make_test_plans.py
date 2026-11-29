@@ -214,10 +214,17 @@ def test_ocr_finds_floor_dimension_on_plain_fixture():
     assert line_has_both(lines, f'{floor["width_m"]:.2f}', f'{floor["length_m"]:.2f}')
 
 
-def test_marks_ok_is_false_for_names_with_thai_marks_when_raqm_is_missing(monkeypatch):
+def test_marks_ok_follows_the_tone_mark_and_sara_am_rule_without_raqm(monkeypatch):
     monkeypatch.setattr(mtp, "_raqm_ok", lambda: False)
-    assert mtp.marks_ok("ที่จอดรถ") is False
-    assert mtp.marks_ok("โถง") is True  # no combining marks, so BASIC layout draws it correctly
+    assert mtp.marks_ok("ที่จอดรถ") is False  # tone mark U+0E48 is stacked
+    assert mtp.marks_ok("ห้องนอน 1") is False
+    assert mtp.marks_ok("ทำ") is False  # sara am U+0E33
+    for name in ["ครัว", "ระเบียง", "บันได", "โถง"]:  # vowel marks only: BASIC draws them
+        assert mtp.marks_ok(name) is True
+
+
+def test_mark_free_room_names_are_in_the_generator():
+    assert "บันได" in mtp.ROOM_NAMES and "โถง" in mtp.ROOM_NAMES
 
 
 def test_marks_ok_is_true_for_every_name_when_raqm_is_present(monkeypatch):

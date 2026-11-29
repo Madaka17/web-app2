@@ -8,12 +8,12 @@ Truth boxes ("bbox", "rect") are in full-resolution pixels, before any
 degradation. A label "collides" when it spills out of its room or overlaps
 another label. Collisions are a layout failure, separate from OCR failures.
 
-Thai marks: Pillow's BASIC layout cannot place Thai combining marks (vowels and
-tone marks) when raqm is missing, so the mark is dropped on the drawn image (ที่จอดรถ
-reads as ทีจอดรถ). Each room-name label therefore has "marks_ok": False when its
-text has such a mark and raqm is unavailable. The eval reports the strict
-room-name rate on marks_ok names only; that is the trustworthy OCR fidelity number.
-Installing raqm (or a Pillow build with it) makes every label marks_ok.
+Thai marks: without raqm, Pillow's BASIC layout drops stacked Thai marks, a tone
+mark (U+0E48-U+0E4B) or sara am (U+0E33) on the same consonant (ที่จอดรถ reads as
+ทีจอดรถ). Vowel marks alone still draw correctly. Each room-name label therefore has
+"marks_ok": False when its text has such a mark and raqm is unavailable. The eval
+reports the strict room-name rate on marks_ok names only; that is the trustworthy
+OCR fidelity number. Installing raqm makes every label marks_ok.
 """
 import argparse
 import io
@@ -28,15 +28,16 @@ from PIL import Image, ImageDraw, ImageFont, features
 FONT_DIR = Path("C:/Windows/Fonts")
 FONT_FILES = ["tahoma.ttf", "tahomabd.ttf", "leelawad.ttf", "LeelawUI.ttf", "leelawdb.ttf"]
 
-ROOM_NAMES = ["ห้องนอน 1", "ห้องนอน 2", "ห้องน้ำ", "ครัว", "ห้องนั่งเล่น", "ระเบียง", "ที่จอดรถ"]
+ROOM_NAMES = ["ห้องนอน 1", "ห้องนอน 2", "ห้องน้ำ", "ครัว", "ห้องนั่งเล่น", "ระเบียง", "ที่จอดรถ",
+              "บันได", "โถง"]
 
 MIN_ROOM_CM = 200
 MARGIN_PX = 40
 GAP_PX = 60
 WALL_PX = 3
 TEST_DATA_DIR = Path(__file__).resolve().parent / "test_data" / "plans"
-# Thai combining marks: U+0E31, U+0E34-U+0E3A, U+0E47-U+0E4E.
-THAI_MARKS = re.compile("[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]")
+# Marks BASIC layout misplaces: sara am U+0E33 and tone marks U+0E48-U+0E4B.
+STACKED_MARKS = re.compile("[\u0e33\u0e48-\u0e4b]")
 
 
 def _raqm_ok() -> bool:
@@ -45,7 +46,7 @@ def _raqm_ok() -> bool:
 
 def marks_ok(name: str) -> bool:
     """True when BASIC layout draws the name correctly: no Thai marks, or raqm present."""
-    return not THAI_MARKS.search(name) or _raqm_ok()
+    return not STACKED_MARKS.search(name) or _raqm_ok()
 
 
 def _fmt(cm: int) -> str:
