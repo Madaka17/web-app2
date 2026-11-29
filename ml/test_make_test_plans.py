@@ -280,10 +280,10 @@ def _vertical_22_truths(seeds=range(40)):
     return [_make(seed, floors=1 + seed % 2, vertical_dims=True, font_px=22)[1] for seed in seeds]
 
 
-def test_vertical_22_layout_collisions_drop_to_at_most_5_percent_of_plans():
+def test_vertical_22_has_no_layout_collisions_over_40_seeds():
     truths = _vertical_22_truths()
     colliding = sum(1 for truth in truths if truth["layout_collisions"])
-    assert colliding <= 2, f"{colliding}/40 vertical font-22 plans still collide"
+    assert colliding == 0, f"{colliding}/40 vertical font-22 plans still collide"
 
 
 def test_unflagged_room_labels_sit_inside_their_room_over_40_seeds():

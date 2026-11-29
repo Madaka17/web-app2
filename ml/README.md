@@ -705,11 +705,13 @@ run-to-run variance was not measured, so part of the difference may be noise.
 - Small text on degraded images reads about 75–78%, and only half of it is
   high-confidence.
 - Engine reads are serialised behind a lock (about 0.3–1.4 s per image).
-- OCR runs on one background thread with a 6 s budget (`OCR_BUDGET_S`). When the
-  budget runs out the read continues with AI only (`ocr: timeout`). The OCR thread
-  is not cancelled: it finishes in the background and its result is dropped.
-  While it is still running, later reads skip OCR at once (`ocr: busy`) and still
-  make the AI call, so a slow pass never delays a new read.
+- OCR runs on one background thread with a 6 s budget (`OCR_BUDGET_S`), counted
+  from when the job is queued, so time spent waiting behind another read counts.
+  If the budget runs out the read continues with AI only (`ocr: timeout`). The OCR
+  job is not cancelled: it finishes in the background and its result is dropped.
+  Only while that timed-out job is still running do later reads skip OCR at once
+  (`ocr: busy`); they still make the AI call. Overlapping reads without a timeout
+  queue on the OCR thread and keep their hints (`ocr: ok`).
 
 ## Files
 
