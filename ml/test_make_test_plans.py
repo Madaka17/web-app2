@@ -212,3 +212,27 @@ def test_ocr_finds_floor_dimension_on_plain_fixture():
     floor = truth["floor_sizes"][0]
     lines = plan_ocr.read_lines((FIXTURES / "plain.png").read_bytes())
     assert line_has_both(lines, f'{floor["width_m"]:.2f}', f'{floor["length_m"]:.2f}')
+
+
+def test_marks_ok_is_false_for_names_with_thai_marks_when_raqm_is_missing(monkeypatch):
+    monkeypatch.setattr(mtp, "_raqm_ok", lambda: False)
+    assert mtp.marks_ok("ที่จอดรถ") is False
+    assert mtp.marks_ok("โถง") is True  # no combining marks, so BASIC layout draws it correctly
+
+
+def test_marks_ok_is_true_for_every_name_when_raqm_is_present(monkeypatch):
+    monkeypatch.setattr(mtp, "_raqm_ok", lambda: True)
+    assert all(mtp.marks_ok(name) for name in mtp.ROOM_NAMES)
+
+
+def test_room_name_labels_carry_marks_ok(monkeypatch):
+    monkeypatch.setattr(mtp, "_raqm_ok", lambda: False)
+    _, truth = _make(3, floors=2)
+    names = [l for l in truth["labels"] if l["kind"] == "room_name"]
+    assert names and all(isinstance(l["marks_ok"], bool) for l in names)
+    for label in names:
+        assert label["marks_ok"] == mtp.marks_ok(label["text"])
+
+
+def test_generator_docstring_explains_the_raqm_limit():
+    assert "raqm" in mtp.__doc__ and "marks_ok" in mtp.__doc__

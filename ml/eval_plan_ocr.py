@@ -70,6 +70,13 @@ def line_has_name(lines, name: str) -> bool:
     return any("".join(line["text"].split()) == target for line in lines)
 
 
+def name_hits(truth: dict, lines) -> list[tuple[bool, bool]]:
+    """(strict match, marks_ok) for each room name in the truth, in room order."""
+    ok = {lab["room"]: lab["marks_ok"] for lab in truth["labels"] if lab["kind"] == "room_name"}
+    return [(line_has_name(lines, room["name"]), ok.get(index, False))
+            for index, room in enumerate(truth["rooms"])]
+
+
 def line_has_name_loose(lines, name: str) -> bool:
     """Tolerant: see plan_text.loose_match (Thai marks dropped, substring or similar)."""
     return any(loose_match(name, line["text"]) for line in lines)
@@ -89,6 +96,7 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
     floor_total = floor_hits = hi_hits = 0
     room_total = room_hits = 0
     name_total = name_strict = name_loose = 0
+    ok_total = ok_strict = 0
     collisions = 0
     seconds = []
     for seed in range(n):
@@ -111,8 +119,11 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
             room_total += 1
             room_hits += line_has_both(lines, a, b)
             name_total += 1
-            name_strict += line_has_name(lines, room["name"])
             name_loose += line_has_name_loose(lines, room["name"])
+        for strict, ok in name_hits(truth, lines):
+            name_strict += strict
+            ok_total += ok
+            ok_strict += strict and ok
 
     return {
         "vertical_dims": vertical,
@@ -123,6 +134,8 @@ def eval_variant(vertical: bool, font_px: int, degrade: bool, n: int) -> dict:
         "floor_dim_hiconf": _rate(hi_hits, floor_total),
         "room_dim_read": _rate(room_hits, room_total),
         "room_name_strict": _rate(name_strict, name_total),
+        "marks_ok_names": ok_total,
+        "room_name_strict_marks_ok": _rate(ok_strict, ok_total) if ok_total else None,
         "room_name_tolerant": _rate(name_loose, name_total),
         "layout_collisions": collisions,
         "s_per_img": statistics.fmean(seconds) if seconds else 0.0,
@@ -249,15 +262,20 @@ def _fmt(value) -> str:
     return "n/a" if value is None else f"{value:.2f}"
 
 
+def _fmt_pct(rate) -> str:
+    return "n/a" if rate is None else f"{100 * rate:.1f}%"
+
+
 def print_table(rows):
     header = (f'{"variant":<22}{"floor_dim%":>11}{"hiconf%":>9}{"room_dim%":>11}'
-              f'{"name_strict%":>14}{"name_tol%":>11}{"collide":>9}{"s/img":>8}')
+              f'{"name_strict%":>14}{"mark_free%":>12}{"name_tol%":>11}{"collide":>9}{"s/img":>8}')
     print(header)
     print("-" * len(header))
     for r in rows:
         name = mtp.variant_name(r["vertical_dims"], r["font_px"], r["degrade"])
         print(f'{name:<22}{100 * r["floor_dim_read"]:>10.1f}%{100 * r["floor_dim_hiconf"]:>8.1f}%'
               f'{100 * r["room_dim_read"]:>10.1f}%{100 * r["room_name_strict"]:>13.1f}%'
+              f'{_fmt_pct(r["room_name_strict_marks_ok"]):>12}'
               f'{100 * r["room_name_tolerant"]:>10.1f}%{r["layout_collisions"]:>9d}'
               f'{r["s_per_img"]:>8.2f}')
 

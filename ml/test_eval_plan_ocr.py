@@ -92,3 +92,11 @@ def test_write_results_keeps_existing_keys(tmp_path):
     ev.write_results(path, {"live": [2]})
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "n": 40, "variants": [1], "live": [2]}
+
+
+def test_name_hits_pair_strict_match_with_marks_ok():
+    truth = {"rooms": [{"name": "ครัว"}, {"name": "โถง"}],
+             "labels": [{"kind": "room_name", "room": 0, "marks_ok": False},
+                        {"kind": "room_name", "room": 1, "marks_ok": True}]}
+    assert ev.name_hits(truth, [{"text": "ครัว"}, {"text": "โถง"}]) == [(True, False), (True, True)]
+    assert ev.name_hits(truth, [{"text": "โถง"}]) == [(False, False), (True, True)]

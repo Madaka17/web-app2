@@ -7,15 +7,23 @@ Sizes are kept in whole centimetres so every dimension string is exact.
 Truth boxes ("bbox", "rect") are in full-resolution pixels, before any
 degradation. A label "collides" when it spills out of its room or overlaps
 another label. Collisions are a layout failure, separate from OCR failures.
+
+Thai marks: Pillow's BASIC layout cannot place Thai combining marks (vowels and
+tone marks) when raqm is missing, so the mark is dropped on the drawn image (ที่จอดรถ
+reads as ทีจอดรถ). Each room-name label therefore has "marks_ok": False when its
+text has such a mark and raqm is unavailable. The eval reports the strict
+room-name rate on marks_ok names only; that is the trustworthy OCR fidelity number.
+Installing raqm (or a Pillow build with it) makes every label marks_ok.
 """
 import argparse
 import io
 import json
 import random
+import re
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
 FONT_DIR = Path("C:/Windows/Fonts")
 FONT_FILES = ["tahoma.ttf", "tahomabd.ttf", "leelawad.ttf", "LeelawUI.ttf", "leelawdb.ttf"]
@@ -27,6 +35,17 @@ MARGIN_PX = 40
 GAP_PX = 60
 WALL_PX = 3
 TEST_DATA_DIR = Path(__file__).resolve().parent / "test_data" / "plans"
+# Thai combining marks: U+0E31, U+0E34-U+0E3A, U+0E47-U+0E4E.
+THAI_MARKS = re.compile("[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]")
+
+
+def _raqm_ok() -> bool:
+    return bool(features.check("raqm"))
+
+
+def marks_ok(name: str) -> bool:
+    """True when BASIC layout draws the name correctly: no Thai marks, or raqm present."""
+    return not THAI_MARKS.search(name) or _raqm_ok()
 
 
 def _fmt(cm: int) -> str:
@@ -190,7 +209,7 @@ def make_plan(seed: int, *, floors: int, vertical_dims: bool, font_px: int, degr
             name_pos = (cx, cy - font_px * 0.7)
             draw.text(name_pos, name, font=font, fill=(0, 0, 0), anchor="mm")
             labels.append({"text": name, "kind": "room_name", "vertical": False, "room": room_index,
-                           "bbox": _text_box(draw, name_pos, name, font)})
+                           "marks_ok": marks_ok(name), "bbox": _text_box(draw, name_pos, name, font)})
             if vertical_dims:
                 # Rotated dims sit to the right of the name so the two do not collide on purpose.
                 name_w = draw.textlength(name, font=font)
