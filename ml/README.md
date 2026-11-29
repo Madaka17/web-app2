@@ -669,6 +669,31 @@ This test cannot show an OCR benefit. The synthetic plans print every room's
 unproven. It is expected on plans where the AI misjudges sizes (the reason for
 the existing scale-up), but that is untested. Real plans have not been tested.
 
+### Live check on plans without per-room dims
+
+`eval_plan_ocr.py --live-hard 5`, run on 2026-11-29: 10 real tokenme calls, about
+$0.20. The plans are synthetic, with room names and the floor's overall dims but
+no room `W x L`. Seeds 2000–2004, with 1 floor for even seeds and 2 for odd;
+font 18.
+
+| plan | floors | area err % ai → ai+ocr | median matched-room err % ai → ai+ocr |
+|---|---|---|---|
+| 2000 | 1 | 10.89 → 10.06 | 6.54 → 6.32 |
+| 2001 | 2 | 1.74 → 0.07 | 12.11 → 2.10 |
+| 2002 | 1 | 0.00 → 0.00 | 6.52 → 1.69 |
+| 2003 | 2 | 1.03 → 2.51 | 18.39 → 22.20 |
+| 2004 | 1 | 0.00 → 0.00 | 8.71 → 8.71 |
+
+- Mean area error: 2.73% → 2.53%.
+- Median matched-room error across 25 rooms: 12.11% → 6.43%.
+- Rooms found: all of them in both modes.
+
+Room sizes improved on 3 plans, stayed the same on 1 and got worse on 1. Every
+floor-size override was a no-op (OCR area equal to AI area), because the AI already
+read the printed overall dims correctly, so the likely source of any gain is the OCR
+text hints in the prompt. The sample is small (5 plans, 25 rooms), and the AI's own
+run-to-run variance was not measured, so part of the difference may be noise.
+
 ### Limits
 
 - Printed text only.

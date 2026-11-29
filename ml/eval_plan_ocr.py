@@ -253,13 +253,15 @@ def live_plan_mix(k: int) -> list[dict]:
             for seed in range(LIVE_BASE_SEED, LIVE_BASE_SEED + k)]
 
 
-def run_live(k: int, *, read, pause) -> list[dict]:
+def run_live(k: int, *, read, pause, on_plan=None) -> list[dict]:
     """AI-only then AI+OCR on each of K plans. One call per attempt, never retried."""
-    return run_live_plans(live_plan_mix(k), read=read, pause=pause)
+    return run_live_plans(live_plan_mix(k), read=read, pause=pause, on_plan=on_plan)
 
 
-def run_live_plans(plans: list[dict], *, read, pause) -> list[dict]:
-    """AI-only then AI+OCR on each plan (plan = make_plan kwargs with a seed)."""
+def run_live_plans(plans: list[dict], *, read, pause, on_plan=None) -> list[dict]:
+    """AI-only then AI+OCR on each plan (plan = make_plan kwargs with a seed).
+    Any exception is recorded on its run and the run goes on. on_plan(records)
+    runs after each plan so paid results are saved as they arrive."""
     records = []
     calls = 0
     for plan in plans:
@@ -282,8 +284,14 @@ def run_live_plans(plans: list[dict], *, read, pause) -> list[dict]:
             except PlanError as e:
                 run = {"seed": seed, "mode": mode, "error": e.code,
                        "metrics": None, "raw": None}
+            except Exception as e:  # keep the earlier paid calls; still never retried
+                run = {"seed": seed, "mode": mode,
+                       "error": f"exception: {type(e).__name__}: {e}",
+                       "metrics": None, "raw": None}
             record["runs"].append(run)
         records.append(record)
+        if on_plan is not None:
+            on_plan(records)
     return records
 
 
@@ -393,20 +401,29 @@ def main(argv=None):
         plan_reader.load_env()
         if not os.environ.get("TOKENME_API_KEY", "").strip():
             sys.exit("TOKENME_API_KEY is missing; set it in the repo-root .env. No calls made.")
-        records = run_live_plans(plans, read=plan_reader.read_plan, pause=time.sleep)
+        def save(recs):
+            write_results(RESULTS_PATH,
+                          {"live_hard": {"plans": recs, "summary": live_summary(recs)}})
+
+        records = run_live_plans(plans, read=plan_reader.read_plan, pause=time.sleep,
+                                 on_plan=save)
         print_live_table(records)
         summary = live_summary(records)
         print_live_summary(summary)
-        write_results(RESULTS_PATH, {"live_hard": {"plans": records, "summary": summary}})
+        save(records)
         print(f"\nwrote {RESULTS_PATH}")
         return
     if args.live > 0:
         plan_reader.load_env()
         if not os.environ.get("TOKENME_API_KEY", "").strip():
             sys.exit("TOKENME_API_KEY is missing; set it in the repo-root .env. No calls made.")
-        records = run_live(args.live, read=plan_reader.read_plan, pause=time.sleep)
+        def save(recs):
+            write_results(RESULTS_PATH, {"live": recs})
+
+        records = run_live(args.live, read=plan_reader.read_plan, pause=time.sleep,
+                           on_plan=save)
         print_live_table(records)
-        write_results(RESULTS_PATH, {"live": records})
+        save(records)
         print(f"\nwrote {RESULTS_PATH}")
         return
     if not plan_ocr.available():

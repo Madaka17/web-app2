@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
-import { shouldAutoFetchOcr } from './ocr-autofetch';
+import { fetchFailureReason, shouldAutoFetchOcr } from './ocr-autofetch';
 
 // One synchronous download of the floor-plan OCR model. Failure (offline, for
 // example) only warns: the API still starts and floor-plan reads use the AI alone.
@@ -19,7 +19,7 @@ function fetchOcrModel(python: string, ml: string, logger: Logger): void {
     });
     logger.info('[model-api] floor-plan OCR model ready');
   } catch (err) {
-    const reason = String((err as Error).message).split('\n').find((line) => line.trim()) ?? 'unknown error';
+    const reason = fetchFailureReason(err);
     logger.warn(`[model-api] OCR model not downloaded (${reason}); floor-plan reads use the AI only. Run: python ml/fetch_ocr.py`);
   }
 }

@@ -219,3 +219,50 @@ def test_live_summary_means_area_and_medians_pooled_room_errors():
     assert summary["ai+ocr"]["mean_area_err_pct"] == pytest.approx(0.0)
     assert summary["ai+ocr"]["median_room_err_pct"] == pytest.approx(0.0)
     assert summary["ai+ocr"]["plans"] == 1
+
+
+# ---- unexpected errors: paid results survive, and are written after each plan ----
+
+def test_live_hard_keeps_paid_results_when_a_call_raises_unexpectedly(monkeypatch, tmp_path):
+    monkeypatch.setattr(plan_reader, "load_env", lambda *a, **k: None)
+    monkeypatch.setenv("TOKENME_API_KEY", "test-key")
+    monkeypatch.setattr(ev.time, "sleep", lambda s: None)
+    results = tmp_path / "plan_ocr_eval.json"
+    monkeypatch.setattr(ev, "RESULTS_PATH", results)
+    calls = []
+
+    def fake(image, mime, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            raise RuntimeError("connection reset")
+        return {"rooms": [], "sources": {"floor_sizes": "ai", "floor_override": None}}
+
+    monkeypatch.setattr(plan_reader, "read_plan", fake)
+    ev.main(["--live-hard", "2"])  # must complete, not propagate the RuntimeError
+    assert len(calls) == 4  # never retried, and the second plan still ran
+    data = json.loads(results.read_text(encoding="utf-8"))
+    plans = data["live_hard"]["plans"]
+    assert [r["seed"] for r in plans] == [2000, 2001]
+    first_ai, first_ocr = plans[0]["runs"]
+    assert first_ai["error"] is None and first_ai["raw"] is not None
+    assert first_ocr["error"] == "exception: RuntimeError: connection reset"
+    assert first_ocr["metrics"] is None
+    assert plans[1]["runs"][0]["error"] is None
+
+
+def test_run_live_plans_writes_after_each_plan_with_earlier_results(tmp_path):
+    seen = []
+    calls = []
+
+    def read_then_fail(image, mime, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 3:
+            raise RuntimeError("boom")
+        return {"rooms": [], "sources": {}}
+
+    def snapshot(records):
+        seen.append(len(records))
+
+    ev.run_live_plans(ev.hard_plan_mix(2), read=read_then_fail, pause=lambda s: None,
+                      on_plan=snapshot)
+    assert seen == [1, 2]  # one checkpoint after each plan, growing
