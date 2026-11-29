@@ -648,7 +648,7 @@ the existing scale-up), but that is untested. Real plans have not been tested.
 | `evaluate.py` | validation harness and acceptance rule for a feature config; logs to models/experiments.jsonl |
 | `progress.py` | terminal step progress `[n/N] ▶ / ✓` with % and ETA |
 | `api.py` | Flask serving layer |
-| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 140 passed) |
+| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 293 passed) |
 | `plan_ocr.py` | floor-plan OCR pass: 0°/90° reads, AI hints, floor-size override, cache version 2 |
 | `fetch_ocr.py` | downloads the OpenThai OCR model to `ml/models/ocr/` |
 | `plan_text.py` | OCR text helpers, including `loose_match` (ignores Thai tone and vowel marks) |
