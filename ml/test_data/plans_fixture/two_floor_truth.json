@@ -171,12 +171,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 0,
+   "font_px": 22,
    "marks_ok": false,
    "bbox": [
     68,
-    231,
+    236,
     174,
-    248
+    253
    ],
    "collides": false
   },
@@ -184,12 +185,14 @@
    "text": "3.11 x 6.06",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 0,
    "bbox": [
-    59,
-    263,
+    58,
+    258,
     182,
-    279
+    274
    ],
    "collides": false
   },
@@ -198,12 +201,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 1,
+   "font_px": 18,
    "marks_ok": true,
    "bbox": [
-    221,
-    230,
-    293,
-    248
+    228,
+    238,
+    286,
+    254
    ],
    "collides": false
   },
@@ -211,26 +215,29 @@
    "text": "2.14 x 6.06",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 18,
    "room": 1,
    "bbox": [
-    195,
-    263,
-    318,
-    279
+    206,
+    258,
+    306,
+    272
    ],
-   "collides": true
+   "collides": false
   },
   {
    "text": "บันได",
    "kind": "room_name",
    "vertical": false,
    "room": 2,
+   "font_px": 18,
    "marks_ok": true,
    "bbox": [
-    337,
-    230,
-    394,
-    248
+    343,
+    238,
+    388,
+    254
    ],
    "collides": false
   },
@@ -238,26 +245,29 @@
    "text": "2.08 x 6.06",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 18,
    "room": 2,
    "bbox": [
-    304,
-    263,
-    427,
-    279
+    316,
+    258,
+    415,
+    272
    ],
-   "collides": true
+   "collides": false
   },
   {
    "text": "โถง",
    "kind": "room_name",
    "vertical": false,
    "room": 3,
+   "font_px": 22,
    "marks_ok": true,
    "bbox": [
     93,
-    483,
+    488,
     131,
-    501
+    506
    ],
    "collides": false
   },
@@ -265,12 +275,14 @@
    "text": "2.77 x 3.72",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 3,
    "bbox": [
     50,
-    516,
+    512,
     173,
-    532
+    528
    ],
    "collides": false
   },
@@ -279,12 +291,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 4,
+   "font_px": 22,
    "marks_ok": false,
    "bbox": [
     267,
-    484,
+    490,
     336,
-    501
+    506
    ],
    "collides": false
   },
@@ -292,12 +305,14 @@
    "text": "4.56 x 3.72",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 4,
    "bbox": [
     240,
-    516,
+    511,
     363,
-    532
+    527
    ],
    "collides": false
   },
@@ -332,12 +347,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 5,
+   "font_px": 22,
    "marks_ok": true,
    "bbox": [
-    861,
-    284,
+    862,
+    289,
     900,
-    301
+    306
    ],
    "collides": false
   },
@@ -345,12 +361,14 @@
    "text": "15.48 x 8.09",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 5,
    "bbox": [
     812,
-    315,
-    949,
-    331
+    310,
+    950,
+    326
    ],
    "collides": false
   },
@@ -359,12 +377,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 6,
+   "font_px": 22,
    "marks_ok": false,
    "bbox": [
     642,
-    577,
+    582,
     728,
-    595
+    600
    ],
    "collides": false
   },
@@ -372,12 +391,14 @@
    "text": "7.90 x 3.26",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 6,
    "bbox": [
     623,
-    610,
+    606,
     746,
-    626
+    622
    ],
    "collides": false
   },
@@ -386,12 +407,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 7,
+   "font_px": 16,
    "marks_ok": true,
    "bbox": [
-    906,
-    577,
-    978,
-    595
+    916,
+    586,
+    968,
+    600
    ],
    "collides": false
   },
@@ -399,26 +421,29 @@
    "text": "2.03 x 3.26",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 16,
    "room": 7,
    "bbox": [
-    880,
-    610,
-    1003,
-    626
+    898,
+    604,
+    988,
+    618
    ],
-   "collides": true
+   "collides": false
   },
   {
    "text": "ห้องน้ำ",
    "kind": "room_name",
    "vertical": false,
    "room": 8,
+   "font_px": 22,
    "marks_ok": false,
    "bbox": [
     1038,
-    578,
+    584,
     1107,
-    595
+    600
    ],
    "collides": false
   },
@@ -426,12 +451,14 @@
    "text": "3.01 x 3.26",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 8,
    "bbox": [
     1011,
-    610,
+    605,
     1134,
-    626
+    621
    ],
    "collides": false
   },
@@ -440,12 +467,13 @@
    "kind": "room_name",
    "vertical": false,
    "room": 9,
+   "font_px": 22,
    "marks_ok": true,
    "bbox": [
     1198,
-    577,
+    582,
     1236,
-    595
+    600
    ],
    "collides": false
   },
@@ -453,15 +481,17 @@
    "text": "2.54 x 3.26",
    "kind": "room_dim",
    "vertical": false,
+   "rotated": false,
+   "font_px": 22,
    "room": 9,
    "bbox": [
     1155,
-    610,
+    606,
     1278,
-    626
+    622
    ],
    "collides": false
   }
  ],
- "layout_collisions": 3
+ "layout_collisions": 0
 }

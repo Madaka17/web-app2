@@ -34,6 +34,7 @@ import urllib.request
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -59,8 +60,17 @@ ROOM_TYPES = ("living", "bedroom", "kitchen", "bathroom", "other")
 SCALE_BELOW = 0.7
 SCALE_TO = 0.85
 
-# OCR hints. OCR runs before the model call; over OCR_TIMEOUT_S its hints are dropped.
-OCR_TIMEOUT_S = 5.0
+# OCR hints. OCR runs before the model call. Past OCR_BUDGET_S the read goes on
+# without hints; the OCR thread is not cancelled and its result is discarded.
+OCR_BUDGET_S = 6.0
+# One OCR thread for the process. A timed-out pass keeps it busy until it finishes.
+# The pool thread is non-daemon, so interpreter exit joins it. That is acceptable:
+# a job is bounded by the engine's own run time (a few seconds), and a timed-out
+# job is only waited on at exit, never by a request.
+_ocr_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="plan-ocr")
+_ocr_gate = threading.Lock()  # held only for the check-and-submit, never during OCR
+_ocr_future = None  # the latest submitted job
+_ocr_timed_out = None  # the job that went over budget; reads skip OCR while it runs
 OCR_FLOOR_CONF = 0.90
 OCR_LABEL_CONF = 0.80
 OCR_SIDE_RANGE = (3.0, 60.0)
@@ -447,11 +457,33 @@ def _expire(resp, expired: threading.Event) -> None:
         pass
 
 
-def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str]:
-    """(hints, status) with status ok | unavailable | error | timeout. Never raises.
+def _submit_ocr(image: bytes, ocr):
+    """Queue one OCR job on the pool. Returns None only while a timed-out job is still running.
 
-    ocr=None uses plan_ocr.read_lines when plan_ocr.available(). Any failure, or
-    OCR taking longer than OCR_TIMEOUT_S, gives empty hints.
+    An overlapping job that is not timed out just queues behind the running one.
+    """
+    global _ocr_future
+    with _ocr_gate:
+        if _ocr_timed_out is not None and not _ocr_timed_out.done():
+            return None
+        _ocr_future = _ocr_pool.submit(ocr, image)
+        return _ocr_future
+
+
+def _mark_timed_out(future) -> None:
+    global _ocr_timed_out
+    with _ocr_gate:
+        _ocr_timed_out = future
+
+
+def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str]:
+    """(hints, status) with status ok | unavailable | error | timeout | busy. Never raises.
+
+    ocr=None uses plan_ocr.read_lines when plan_ocr.available(). OCR runs on a
+    background thread and waits at most OCR_BUDGET_S from submission, so queue
+    time counts too. A job that goes over budget is left running and its result
+    discarded. Only while that timed-out job is still running do later reads get
+    "busy" without waiting; overlapping reads otherwise queue on the OCR thread.
     """
     global _ocr_warned
     empty = ocr_hints([])
@@ -462,16 +494,19 @@ def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str]:
                 log.warning("plan OCR unavailable; reading with AI only")
             return empty, "unavailable"
         ocr = plan_ocr.read_lines
-    start = time.monotonic()
+    future = _submit_ocr(image, ocr)
+    if future is None:
+        log.warning("plan OCR still running from a timed-out read; reading with AI only")
+        return empty, "busy"
     try:
-        hints = ocr_hints(ocr(image))
+        hints = ocr_hints(future.result(timeout=OCR_BUDGET_S))
+    except FutureTimeout:
+        _mark_timed_out(future)
+        log.warning("plan OCR over budget (%.1fs, queue time included); reading with AI only", OCR_BUDGET_S)
+        return empty, "timeout"
     except Exception as e:
         log.warning("plan OCR failed; reading with AI only: %s", e)
         return empty, "error"
-    elapsed = time.monotonic() - start
-    if elapsed > OCR_TIMEOUT_S:
-        log.warning("plan OCR took %.1fs (budget %.1fs); reading with AI only", elapsed, OCR_TIMEOUT_S)
-        return empty, "timeout"
     return hints, "ok"
 
 

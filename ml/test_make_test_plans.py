@@ -272,3 +272,62 @@ def test_room_dims_false_changes_the_image():
     img_default, _ = _make(5)
     img_off, _ = _make(5, room_dims=False)
     assert _png_sha256(img_off) != _png_sha256(img_default)
+
+
+# ---- label fitting: room labels fit inside their room, or are flagged ----
+
+def _vertical_22_truths(seeds=range(40)):
+    return [_make(seed, floors=1 + seed % 2, vertical_dims=True, font_px=22)[1] for seed in seeds]
+
+
+def test_vertical_22_has_no_layout_collisions_over_40_seeds():
+    truths = _vertical_22_truths()
+    colliding = sum(1 for truth in truths if truth["layout_collisions"])
+    assert colliding == 0, f"{colliding}/40 vertical font-22 plans still collide"
+
+
+def test_unflagged_room_labels_sit_inside_their_room_over_40_seeds():
+    for vertical in (False, True):
+        for seed in range(40):
+            _, truth = _make(seed, floors=1 + seed % 2, vertical_dims=vertical, font_px=22)
+            for label in truth["labels"]:
+                if label["room"] is None or label["collides"]:
+                    continue
+                rect = truth["rooms"][label["room"]]["rect"]
+                assert mtp._inside(label["bbox"], rect), (vertical, seed, label["text"])
+
+
+def test_room_label_font_steps_down_in_2_px_and_never_below_10():
+    for truth in _vertical_22_truths():
+        for label in truth["labels"]:
+            if label["kind"] in ROOM_KINDS:
+                assert 10 <= label["font_px"] <= 22
+                assert (22 - label["font_px"]) % 2 == 0
+
+
+def test_room_labels_record_whether_the_dim_is_rotated():
+    _, truth = _make(4, vertical_dims=True, font_px=22)
+    dims = [l for l in truth["labels"] if l["kind"] == "room_dim"]
+    assert dims and all(isinstance(l["rotated"], bool) for l in dims)
+    assert all(l["rotated"] for l in dims if l["vertical"] and not l["collides"])
+
+
+FIXTURE_PARAMS = {
+    "plain": dict(seed=1, floors=1, vertical_dims=False),
+    "vertical": dict(seed=2, floors=1, vertical_dims=True),
+    "two_floor": dict(seed=3, floors=2, vertical_dims=False),
+}
+
+
+@pytest.mark.parametrize("name", FIXTURE_NAMES)
+def test_fixture_truth_is_what_the_generator_makes(name):
+    _, truth = _make(FIXTURE_PARAMS[name]["seed"], floors=FIXTURE_PARAMS[name]["floors"],
+                     vertical_dims=FIXTURE_PARAMS[name]["vertical_dims"], font_px=22)
+    committed = json.loads((FIXTURES / f"{name}_truth.json").read_text(encoding="utf-8"))
+    assert committed == json.loads(json.dumps(truth, ensure_ascii=False))
+
+
+@pytest.mark.parametrize("name", FIXTURE_NAMES)
+def test_fixtures_have_no_layout_collisions(name):
+    truth = json.loads((FIXTURES / f"{name}_truth.json").read_text(encoding="utf-8"))
+    assert truth["layout_collisions"] == 0

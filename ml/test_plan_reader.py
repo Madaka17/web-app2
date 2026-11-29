@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import contextlib
 import copy
 import http.client
 import io
@@ -672,11 +673,64 @@ def test_read_plan_with_no_lines_sends_the_plain_prompt():
     assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "ok", "floor_override": []}
 
 
-def test_read_plan_drops_ocr_hints_past_the_time_budget():
-    with mock.patch.object(pr, "OCR_TIMEOUT_S", -1):
-        result, call = _read_ocr(lambda image: [line("14.30 x 10.40")])
+@pytest.fixture
+def ocr_gate():
+    """A release switch for a fake OCR that blocks. Teardown releases it and waits
+    for any background OCR job, so no thread outlives the test."""
+    gate = threading.Event()
+    pr._ocr_future = None
+    pr._ocr_timed_out = None
+    yield gate
+    gate.set()
+    fut = pr._ocr_future
+    if fut is not None:
+        fut.result(timeout=5)
+    pr._ocr_future = None
+    pr._ocr_timed_out = None
+
+
+def test_slow_ocr_times_out_and_the_ai_is_still_called(ocr_gate):
+    def slow(image):
+        ocr_gate.wait(timeout=5)
+        return [line("14.30 x 10.40")]
+
+    with mock.patch.object(pr, "OCR_BUDGET_S", 0.2):
+        start = time.monotonic()
+        result, call = _read_ocr(slow)
+        elapsed = time.monotonic() - start
+    assert elapsed < 1.5
     assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "timeout", "floor_override": []}
     assert _sent_prompt(call) == pr.PROMPT
+    assert call.call_count == 1
+
+
+def test_read_during_a_timed_out_ocr_pass_is_busy_and_does_not_wait(ocr_gate):
+    def slow(image):
+        ocr_gate.wait(timeout=5)
+        return [line("14.30 x 10.40")]
+
+    def must_not_run(image):
+        raise AssertionError("OCR ran while a timed-out pass was still running")
+
+    with mock.patch.object(pr, "OCR_BUDGET_S", 0.2):
+        first, _ = _read_ocr(slow)
+        start = time.monotonic()
+        second, call = _read_ocr(must_not_run)
+        elapsed = time.monotonic() - start
+    assert first["sources"]["ocr"] == "timeout"
+    assert second["sources"]["ocr"] == "busy"
+    assert elapsed < 0.1
+    assert _sent_prompt(call) == pr.PROMPT
+
+
+def test_fast_ocr_is_ok_within_the_budget(ocr_gate):
+    with mock.patch.object(pr, "OCR_BUDGET_S", 1.0):
+        result, _ = _read_ocr(lambda image: [line("14.30 x 10.40")], IN_RANGE)
+    assert result["sources"]["ocr"] == "ok"
+
+
+def test_ocr_budget_is_six_seconds():
+    assert pr.OCR_BUDGET_S == 6.0
 
 
 def test_read_plan_default_ocr_is_skipped_when_unavailable():
@@ -840,3 +894,108 @@ def test_floors_over_one_with_a_floorless_room_skip_all_overrides():
     assert out == raw
     assert sources["floor_sizes"] == "ai"
     assert sources["floor_override"] == [{"skipped": "rooms_without_floor"}]
+
+
+# ---- only a timed-out OCR job makes later reads skip OCR; overlap queues ----
+
+def _wait_until(cond, limit=5.0):
+    end = time.monotonic() + limit
+    while not cond():
+        assert time.monotonic() < end, "timed out waiting for the test condition"
+        time.sleep(0.001)
+
+
+@contextlib.contextmanager
+def _urlopen_always_answers():
+    """API key and a fresh streamed answer per call, visible from every thread."""
+    with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
+            mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: reply(json.dumps(GOOD))) as call:
+        yield call
+
+
+def test_overlapping_fast_reads_both_get_ocr_and_both_call_the_ai(ocr_gate):
+    first_started = threading.Event()
+
+    def slow_first(image):
+        first_started.set()
+        ocr_gate.wait(timeout=5)
+        return [line("14.30 x 10.40")]
+
+    results = {}
+    with mock.patch.object(pr, "OCR_BUDGET_S", 3.0), _urlopen_always_answers() as call:
+        t1 = threading.Thread(target=lambda: results.__setitem__(
+            "a", read_plan(b"a", "image/png", ocr=slow_first)))
+        t1.start()
+        assert first_started.wait(5)
+        running = pr._ocr_future
+        t2 = threading.Thread(target=lambda: results.__setitem__(
+            "b", read_plan(b"b", "image/png", ocr=lambda image: [line("14.30 x 10.40")])))
+        t2.start()
+        _wait_until(lambda: pr._ocr_future is not running)  # second job is queued behind the first
+        ocr_gate.set()
+        t1.join(5)
+        t2.join(5)
+    assert results["a"]["sources"]["ocr"] == "ok"
+    assert results["b"]["sources"]["ocr"] == "ok"
+    assert call.call_count == 2
+
+
+def test_read_after_timeout_is_busy_only_while_the_timed_out_job_runs(ocr_gate):
+    def slow(image):
+        ocr_gate.wait(timeout=5)
+        return [line("14.30 x 10.40")]
+
+    with mock.patch.object(pr, "OCR_BUDGET_S", 0.2):
+        first, _ = _read_ocr(slow)
+    assert first["sources"]["ocr"] == "timeout"
+    with mock.patch.object(pr, "OCR_BUDGET_S", 0.2):
+        busy, _ = _read_ocr(lambda image: raise_(AssertionError("OCR ran while busy")))
+    assert busy["sources"]["ocr"] == "busy"
+    ocr_gate.set()
+    pr._ocr_future.result(timeout=5)
+    with mock.patch.object(pr, "OCR_BUDGET_S", 1.0):
+        again, _ = _read_ocr(lambda image: [line("14.30 x 10.40")], IN_RANGE)
+    assert again["sources"]["ocr"] == "ok"
+
+
+def raise_(exc):
+    raise exc
+
+
+def test_concurrent_reads_with_nothing_pending_submit_once_each(ocr_gate):
+    class CountingPool:
+        def __init__(self, real):
+            self.real = real
+            self.count = 0
+            self.lock = threading.Lock()
+
+        def submit(self, fn, *args, **kwargs):
+            with self.lock:
+                self.count += 1
+            return self.real.submit(fn, *args, **kwargs)
+
+    pool = CountingPool(pr._ocr_pool)
+    barrier = threading.Barrier(2)
+    seen, statuses = [], []
+
+    def fake(image):
+        seen.append(image)
+        return [line("14.30 x 10.40")]
+
+    def worker(image):
+        barrier.wait(5)
+        result = read_plan(image, "image/png", ocr=fake)
+        statuses.append(result["sources"]["ocr"])
+
+    with mock.patch.object(pr, "_ocr_pool", pool), mock.patch.object(pr, "OCR_BUDGET_S", 3.0), \
+            _urlopen_always_answers() as call:
+        threads = [threading.Thread(target=worker, args=(b"x",)),
+                   threading.Thread(target=worker, args=(b"y",))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+    assert pool.count == 2
+    assert sorted(seen) == [b"x", b"y"]
+    assert statuses == ["ok", "ok"]
+    assert call.call_count == 2

@@ -607,7 +607,7 @@ The reason is either `model missing` or `onnxruntime not installed`.
 | floors without a floor field | if the house has more than one floor and any AI room has no floor, no override is made |
 
 The response gains `sources` = {floor_sizes: ocr|ai, ocr_lines, ocr:
-ok|unavailable|error|timeout, floor_override}. `floor_override` lists each
+ok|unavailable|error|timeout|busy, floor_override}. `floor_override` lists each
 applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
 `floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
 Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
@@ -623,27 +623,31 @@ value is not yet measured.
 
 ### Read rates on synthetic plans
 
-Measured with `make_test_plans.py` and `eval_plan_ocr.py --n 20` (160 images).
+Measured with `make_test_plans.py` and `eval_plan_ocr.py --n 40` (320 images), after
+room labels were fitted inside their rooms (smaller font down to 10 px, or a second
+layout). The collision column counts labels that still spill out of their room or
+overlap another label; it is 0 everywhere now.
 Degraded = JPEG q60 + noise + 0.6× downscale. Layout variants: horizontal and
 vertical room dimensions, 14 and 22 px fonts.
 
 | variant | floor dim | floor dim ≥0.90 | room dim | name strict (all) | name strict (mark-free) | name tolerant | label collisions | s/img |
 |---|---|---|---|---|---|---|---|---|
-| horizontal, 14px, clean | 100.0 | 93.3 | 100.0 | 64.4 | 96.2 | 100.0 | 0 | 2.66 |
-| horizontal, 14px, degraded | 96.7 | 56.7 | 94.1 | 57.4 | 82.7 | 86.1 | 0 | 2.28 |
-| horizontal, 22px, clean | 100.0 | 86.7 | 88.1 | 66.3 | 100.0 | 98.0 | 9 | 1.17 |
-| horizontal, 22px, degraded | 100.0 | 96.7 | 92.1 | 66.3 | 100.0 | 98.0 | 9 | 2.12 |
-| vertical, 14px, clean | 100.0 | 96.7 | 99.0 | 66.3 | 96.2 | 97.0 | 1 | 1.76 |
-| vertical, 14px, degraded | 100.0 | 53.3 | 91.1 | 54.5 | 76.9 | 81.2 | 1 | 1.78 |
-| vertical, 22px, clean | 100.0 | 90.0 | 67.3 | 65.3 | 98.1 | 97.0 | 35 | 1.05 |
-| vertical, 22px, degraded | 100.0 | 90.0 | 68.3 | 65.3 | 98.1 | 95.0 | 35 | 2.08 |
+| horizontal, 14px, clean | 100.0 | 96.7 | 99.5 | 67.3 | 94.1 | 99.0 | 0 | 1.90 |
+| horizontal, 14px, degraded | 100.0 | 71.7 | 93.0 | 59.8 | 79.2 | 86.4 | 0 | 1.77 |
+| horizontal, 22px, clean | 100.0 | 88.3 | 94.5 | 69.3 | 99.0 | 97.5 | 0 | 0.90 |
+| horizontal, 22px, degraded | 100.0 | 96.7 | 98.0 | 68.3 | 98.0 | 96.5 | 0 | 1.83 |
+| vertical, 14px, clean | 100.0 | 95.0 | 97.5 | 67.8 | 94.1 | 97.5 | 0 | 1.57 |
+| vertical, 14px, degraded | 98.3 | 66.7 | 93.0 | 54.3 | 74.3 | 77.9 | 0 | 1.49 |
+| vertical, 22px, clean | 100.0 | 95.0 | 95.0 | 68.3 | 98.0 | 95.5 | 0 | 0.89 |
+| vertical, 22px, degraded | 100.0 | 91.7 | 98.0 | 67.3 | 98.0 | 94.5 | 0 | 1.61 |
 
 The table is for the default `preproc="upscale"`: a 2x re-read when the first
 pass finds no text or its median line box is under 22 px. Before this, the
 default read the raw image (`preproc="none"`, baseline in the same run). Denoise
 and denoise+upscale were tried and rejected: each lost more than 2 points on
 some variant's hi-conf floor dim. With `--upload-sim` (the frontend's 1600 px,
-JPEG q85 transform), the upscale gains on degraded 14 px plans are smaller
+JPEG q85 transform; measured before the label fitting, n=20), the upscale gains
+on degraded 14 px plans are smaller
 (horizontal hi-conf 46.7%, mark-free 78.8%; vertical degraded floor dim 96.7%).
 
 - Synthetic plans are drawn with Pillow's BASIC layout, because this machine's
@@ -655,8 +659,9 @@ JPEG q85 transform), the upscale gains on degraded 14 px plans are smaller
   names are now บันได, โถง, ครัว, ระเบียง and others that BASIC draws; the
   generator flags each label with `marks_ok`. Installing raqm makes every name
   count.
-- Some low room-dim rates come from labels colliding in the synthetic layout,
-  not from OCR.
+- Room-dim rates are no longer pulled down by layout collisions. Before the label
+  fitting, the vertical 22 px variant had 35 colliding labels at n=20 (26 of 40 plans
+  at seeds 0-39) and a clean room-dim read of 67.3%; now it is 0 and 95.0%.
 
 ### Live comparison
 
@@ -700,7 +705,13 @@ run-to-run variance was not measured, so part of the difference may be noise.
 - Small text on degraded images reads about 75–78%, and only half of it is
   high-confidence.
 - Engine reads are serialised behind a lock (about 0.3–1.4 s per image).
-- OCR is not interrupted mid-pass; its time budget only skips the 90° pass.
+- OCR runs on one background thread with a 6 s budget (`OCR_BUDGET_S`), counted
+  from when the job is queued, so time spent waiting behind another read counts.
+  If the budget runs out the read continues with AI only (`ocr: timeout`). The OCR
+  job is not cancelled: it finishes in the background and its result is dropped.
+  Only while that timed-out job is still running do later reads skip OCR at once
+  (`ocr: busy`); they still make the AI call. Overlapping reads without a timeout
+  queue on the OCR thread and keep their hints (`ocr: ok`).
 
 ## Files
 
