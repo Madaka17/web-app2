@@ -1,0 +1,172 @@
+{
+ "seed": 3,
+ "floors": 2,
+ "vertical_dims": false,
+ "font_px": 22,
+ "degrade": false,
+ "font": "tahomabd.ttf",
+ "floor_sizes": [
+  {
+   "floor": 1,
+   "width_m": 7.33,
+   "length_m": 9.78
+  },
+  {
+   "floor": 2,
+   "width_m": 8.37,
+   "length_m": 12.5
+  }
+ ],
+ "rooms": [
+  {
+   "floor": 1,
+   "name": "ครัว",
+   "width_m": 2.98,
+   "length_m": 9.78
+  },
+  {
+   "floor": 1,
+   "name": "ห้องน้ำ",
+   "width_m": 4.35,
+   "length_m": 2.77
+  },
+  {
+   "floor": 1,
+   "name": "ห้องนอน 2",
+   "width_m": 4.35,
+   "length_m": 4.04
+  },
+  {
+   "floor": 1,
+   "name": "ที่จอดรถ",
+   "width_m": 2.25,
+   "length_m": 2.97
+  },
+  {
+   "floor": 1,
+   "name": "ห้องนอน 1",
+   "width_m": 2.1,
+   "length_m": 2.97
+  },
+  {
+   "floor": 2,
+   "name": "ห้องนอน 2",
+   "width_m": 5.88,
+   "length_m": 12.5
+  },
+  {
+   "floor": 2,
+   "name": "ระเบียง",
+   "width_m": 2.49,
+   "length_m": 2.43
+  },
+  {
+   "floor": 2,
+   "name": "ห้องน้ำ",
+   "width_m": 2.49,
+   "length_m": 10.07
+  }
+ ],
+ "labels": [
+  {
+   "text": "แปลนชั้น 1",
+   "kind": "heading",
+   "vertical": false
+  },
+  {
+   "text": "7.33 x 9.78",
+   "kind": "floor_dim",
+   "vertical": false
+  },
+  {
+   "text": "ครัว",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "2.98 x 9.78",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "ห้องน้ำ",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "4.35 x 2.77",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "ห้องนอน 2",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "4.35 x 4.04",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "ที่จอดรถ",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "2.25 x 2.97",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "ห้องนอน 1",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "2.10 x 2.97",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "แปลนชั้น 2",
+   "kind": "heading",
+   "vertical": false
+  },
+  {
+   "text": "8.37 x 12.50",
+   "kind": "floor_dim",
+   "vertical": false
+  },
+  {
+   "text": "ห้องนอน 2",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "5.88 x 12.50",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "ระเบียง",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "2.49 x 2.43",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "ห้องน้ำ",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "2.49 x 10.07",
+   "kind": "room_dim",
+   "vertical": false
+  }
+ ]
+}

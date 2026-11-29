@@ -1,0 +1,88 @@
+{
+ "seed": 2,
+ "floors": 1,
+ "vertical_dims": true,
+ "font_px": 22,
+ "degrade": false,
+ "font": "tahoma.ttf",
+ "floor_sizes": [
+  {
+   "floor": 1,
+   "width_m": 9.69,
+   "length_m": 7.73
+  }
+ ],
+ "rooms": [
+  {
+   "floor": 1,
+   "name": "ระเบียง",
+   "width_m": 9.69,
+   "length_m": 3.02
+  },
+  {
+   "floor": 1,
+   "name": "ครัว",
+   "width_m": 7.21,
+   "length_m": 2.24
+  },
+  {
+   "floor": 1,
+   "name": "ที่จอดรถ",
+   "width_m": 2.48,
+   "length_m": 2.24
+  },
+  {
+   "floor": 1,
+   "name": "ห้องนอน 1",
+   "width_m": 9.69,
+   "length_m": 2.47
+  }
+ ],
+ "labels": [
+  {
+   "text": "9.69 x 7.73",
+   "kind": "floor_dim",
+   "vertical": false
+  },
+  {
+   "text": "ระเบียง",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "9.69 x 3.02",
+   "kind": "room_dim",
+   "vertical": true
+  },
+  {
+   "text": "ครัว",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "7.21 x 2.24",
+   "kind": "room_dim",
+   "vertical": true
+  },
+  {
+   "text": "ที่จอดรถ",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "2.48 x 2.24",
+   "kind": "room_dim",
+   "vertical": true
+  },
+  {
+   "text": "ห้องนอน 1",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "9.69 x 2.47",
+   "kind": "room_dim",
+   "vertical": true
+  }
+ ]
+}

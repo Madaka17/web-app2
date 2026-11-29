@@ -1,0 +1,56 @@
+{
+ "seed": 1,
+ "floors": 1,
+ "vertical_dims": false,
+ "font_px": 22,
+ "degrade": false,
+ "font": "tahomabd.ttf",
+ "floor_sizes": [
+  {
+   "floor": 1,
+   "width_m": 14.21,
+   "length_m": 13.82
+  }
+ ],
+ "rooms": [
+  {
+   "floor": 1,
+   "name": "ระเบียง",
+   "width_m": 2.96,
+   "length_m": 13.82
+  },
+  {
+   "floor": 1,
+   "name": "ที่จอดรถ",
+   "width_m": 11.25,
+   "length_m": 13.82
+  }
+ ],
+ "labels": [
+  {
+   "text": "14.21 x 13.82",
+   "kind": "floor_dim",
+   "vertical": false
+  },
+  {
+   "text": "ระเบียง",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "2.96 x 13.82",
+   "kind": "room_dim",
+   "vertical": false
+  },
+  {
+   "text": "ที่จอดรถ",
+   "kind": "room_name",
+   "vertical": false
+  },
+  {
+   "text": "11.25 x 13.82",
+   "kind": "room_dim",
+   "vertical": false
+  }
+ ]
+}
