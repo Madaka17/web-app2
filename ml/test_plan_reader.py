@@ -672,11 +672,62 @@ def test_read_plan_with_no_lines_sends_the_plain_prompt():
     assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "ok", "floor_override": []}
 
 
-def test_read_plan_drops_ocr_hints_past_the_time_budget():
-    with mock.patch.object(pr, "OCR_TIMEOUT_S", -1):
-        result, call = _read_ocr(lambda image: [line("14.30 x 10.40")])
+@pytest.fixture
+def ocr_gate():
+    """A release switch for a fake OCR that blocks. Teardown releases it and waits
+    for any background OCR job, so no thread outlives the test."""
+    gate = threading.Event()
+    pr._ocr_future = None
+    yield gate
+    gate.set()
+    fut = pr._ocr_future
+    if fut is not None:
+        fut.result(timeout=5)
+    pr._ocr_future = None
+
+
+def test_slow_ocr_times_out_and_the_ai_is_still_called(ocr_gate):
+    def slow(image):
+        ocr_gate.wait(timeout=5)
+        return [line("14.30 x 10.40")]
+
+    with mock.patch.object(pr, "OCR_BUDGET_S", 0.2):
+        start = time.monotonic()
+        result, call = _read_ocr(slow)
+        elapsed = time.monotonic() - start
+    assert elapsed < 1.5
     assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "timeout", "floor_override": []}
     assert _sent_prompt(call) == pr.PROMPT
+    assert call.call_count == 1
+
+
+def test_read_during_a_timed_out_ocr_pass_is_busy_and_does_not_wait(ocr_gate):
+    def slow(image):
+        ocr_gate.wait(timeout=5)
+        return [line("14.30 x 10.40")]
+
+    def must_not_run(image):
+        raise AssertionError("OCR ran while a timed-out pass was still running")
+
+    with mock.patch.object(pr, "OCR_BUDGET_S", 0.2):
+        first, _ = _read_ocr(slow)
+        start = time.monotonic()
+        second, call = _read_ocr(must_not_run)
+        elapsed = time.monotonic() - start
+    assert first["sources"]["ocr"] == "timeout"
+    assert second["sources"]["ocr"] == "busy"
+    assert elapsed < 0.1
+    assert _sent_prompt(call) == pr.PROMPT
+
+
+def test_fast_ocr_is_ok_within_the_budget(ocr_gate):
+    with mock.patch.object(pr, "OCR_BUDGET_S", 1.0):
+        result, _ = _read_ocr(lambda image: [line("14.30 x 10.40")], IN_RANGE)
+    assert result["sources"]["ocr"] == "ok"
+
+
+def test_ocr_budget_is_six_seconds():
+    assert pr.OCR_BUDGET_S == 6.0
 
 
 def test_read_plan_default_ocr_is_skipped_when_unavailable():

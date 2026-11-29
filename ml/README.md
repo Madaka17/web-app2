@@ -607,7 +607,7 @@ The reason is either `model missing` or `onnxruntime not installed`.
 | floors without a floor field | if the house has more than one floor and any AI room has no floor, no override is made |
 
 The response gains `sources` = {floor_sizes: ocr|ai, ocr_lines, ocr:
-ok|unavailable|error|timeout, floor_override}. `floor_override` lists each
+ok|unavailable|error|timeout|busy, floor_override}. `floor_override` lists each
 applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
 `floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
 Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
@@ -700,7 +700,11 @@ run-to-run variance was not measured, so part of the difference may be noise.
 - Small text on degraded images reads about 75–78%, and only half of it is
   high-confidence.
 - Engine reads are serialised behind a lock (about 0.3–1.4 s per image).
-- OCR is not interrupted mid-pass; its time budget only skips the 90° pass.
+- OCR runs on one background thread with a 6 s budget (`OCR_BUDGET_S`). When the
+  budget runs out the read continues with AI only (`ocr: timeout`). The OCR thread
+  is not cancelled: it finishes in the background and its result is dropped.
+  While it is still running, later reads skip OCR at once (`ocr: busy`) and still
+  make the AI call, so a slow pass never delays a new read.
 
 ## Files
 
