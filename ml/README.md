@@ -566,6 +566,10 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 The plan reader can also read the plan's printed text with OCR and give the
 readings to the vision AI as hints. The OCR pass is optional.
 
+**Status: off by default since 2026-11-30.** OCR hints run only when the API starts
+with `PLAN_OCR_HINTS=1`. A test on 4 real house plans did not show a gain (see
+[Real plans](#real-plans)). The code stays in place for future work.
+
 ### Setup
 
 OpenThai 2.1 OCR Text (iApp, `iapp/OpenThai2.1-OCR-Text-20261118`, revision
@@ -577,17 +581,23 @@ Install the OCR dependencies (onnxruntime, opencv, and the rest of the ml requir
 pip install -r ml/requirements.txt
 ```
 
-The model is fetched for you. `npm run dev` downloads it once when the ml venv exists
-and the model is missing, and `deploy/start-public.cmd` does the same before it starts
-the API. It lands in `ml/models/ocr/` (gitignored). If the download fails (offline, for
+The model is fetched only when `PLAN_OCR_HINTS=1`. Then `npm run dev` downloads it once
+when the ml venv exists and the model is missing, and `deploy/start-public.cmd` does the
+same before it starts the API. It lands in `ml/models/ocr/` (gitignored). If the download fails (offline, for
 example), the app still starts and the reader works exactly as before (AI only). To
 fetch it by hand, run `python fetch_ocr.py` from `ml/`.
 
 Set `PLAN_OCR_AUTOFETCH=0` to turn off the automatic download in both places.
 
+The auto-fetch in `npm run dev` and `deploy/start-public.cmd` reads only the real process
+environment, not `ml/.env` or the repo-root `.env`. If you set `PLAN_OCR_HINTS=1` only in
+`.env`, the API turns OCR on but the model is not downloaded, so run `python fetch_ocr.py`
+from `ml/` once.
+
 When the API starts it logs exactly one line saying whether OCR is on:
 
 ```
+INFO plan OCR disabled (set PLAN_OCR_HINTS=1 to enable)
 INFO plan OCR ready (OpenThai 2.1, <dir>)
 WARNING plan OCR unavailable: model missing; floor-plan reads use the AI only. Run: python fetch_ocr.py
 ```
@@ -607,12 +617,15 @@ The reason is either `model missing` or `onnxruntime not installed`.
 | floors without a floor field | if the house has more than one floor and any AI room has no floor, no override is made |
 
 The response gains `sources` = {floor_sizes: ocr|ai, ocr_lines, ocr:
-ok|unavailable|error|timeout|busy, floor_override}. `floor_override` lists each
+ok|disabled|unavailable|error|timeout|busy, floor_override}. `disabled` means
+`PLAN_OCR_HINTS` is not `1`: no OCR ran, no hints were sent and no override was made. `floor_override` lists each
 applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
 `floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
 Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
 as `{skipped: "rooms_without_floor"}`. It is `[]` when nothing happened. The
-cache version is 3, so reads cached under the older matching are dropped. OCR
+cache version is 4, and the OCR flag is part of the cache key, so OCR-on and
+OCR-off reads of the same image never share an entry. Reads cached under older
+versions are dropped. OCR
 text is sent only inside the existing tokenme request.
 
 Floor-size overrides are rare by design. In the controller's check on a 2-floor
@@ -698,6 +711,43 @@ floor-size override was a no-op (OCR area equal to AI area), because the AI alre
 read the printed overall dims correctly, so the likely source of any gain is the OCR
 text hints in the prompt. The sample is small (5 plans, 25 rooms), and the AI's own
 run-to-run variance was not measured, so part of the difference may be noise.
+
+### Real plans
+
+Tested on 2026-11-30 with 4 real house plans from the Department of Public Works and
+Town and Country Planning (แบบบ้านเพื่อประชาชน). Ground-floor page of each, uploaded the
+way the browser does (1600 px JPEG). That was 8 live calls, and each plan was run once.
+
+| plan | stated | AI only | AI + OCR |
+|---|---|---|---|
+| บ้านห่วงใยไทยประชาสุขใจ 1 | 80 m² | 98.0 m² (+22.5%) | 143.5 m² (+79.4%) |
+| บ้านห่วงใยไทยประชาสุขใจ 2 | 90 m² | 109.2 m² (+21.3%) | 108.9 m² (+21.0%) |
+| บ้านครอบครัวไทยร่วมสมัย (2 นอน 1 น้ำ) | — | 126.3 m² | 126.4 m² |
+| บ้านครอบครัวไทยร่วมสมัย 4, ground floor | — | 61.2 m² | 62.4 m² |
+
+- Real drawings give sizes as chained single numbers on dimension lines (4.00, 1.50),
+  not as `W x L`. The OCR hints therefore held no dimensions, only Thai labels, and most
+  of those were title-block text (architect and office names).
+- No floor override fired on any plan.
+- On plan 1 the AI+OCR read came out very different from the AI-only read. The
+  scale-up in `clean()` then grew every room from 4.0 to 4.89 m.
+- On plan 1 the AI-only +22% is mostly the 20 m² carport. Indoor area was 70 m².
+- Each plan was run once. The AI's run-to-run variance was not measured, so some of
+  the difference may be noise.
+
+The gains on synthetic plans (room error 12.1% → 6.4%) did not carry over to real
+drawings. Before OCR is enabled again, these are needed:
+
+1. Read the dimension-line numbers (chained single values such as 4.00 and 1.50), not only `W x L`.
+2. Drop title-block text: anything outside the drawing frame.
+3. Test on more real plans, with repeated runs per plan to measure the AI's variance.
+
+The PDFs come from yotathai.com (DPT house plans). They are not committed to this
+repo because no licence is stated.
+
+`eval_plan_ocr.py` still runs OCR in its AI+OCR mode with the flag off, because it
+passes OCR in explicitly. Its `--live` and `--live-hard` modes therefore keep
+measuring OCR.
 
 ### Limits
 

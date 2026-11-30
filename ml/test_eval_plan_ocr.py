@@ -79,7 +79,7 @@ def test_run_live_makes_two_calls_per_plan_and_never_retries():
     pauses = []
     records = ev.run_live(1, read=fake, pause=pauses.append)
     assert len(calls) == 2
-    assert "ocr" in calls[0] and calls[1] == {}
+    assert "ocr" in calls[0] and calls[1] == {"ocr": ev.plan_ocr.read_lines}
     first, second = records[0]["runs"]
     assert (first["mode"], first["error"]) == ("ai", "upstream")
     assert (second["mode"], second["error"]) == ("ai+ocr", None)

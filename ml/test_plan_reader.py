@@ -402,6 +402,7 @@ _REAL_OCR_AVAILABLE = plan_ocr.available
 def _no_ocr_model(monkeypatch):
     """The OCR model is off unless a test turns it back on, so no test loads it by accident."""
     monkeypatch.setattr(plan_ocr, "available", lambda: False)
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # OCR is off by default
 
 
 def test_parse_raw_returns_the_unclean_dict():
@@ -733,7 +734,8 @@ def test_ocr_budget_is_six_seconds():
     assert pr.OCR_BUDGET_S == 6.0
 
 
-def test_read_plan_default_ocr_is_skipped_when_unavailable():
+def test_read_plan_default_ocr_is_skipped_when_unavailable(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     def must_not_run(image):
         raise AssertionError("OCR ran although it is unavailable")
 
@@ -744,7 +746,8 @@ def test_read_plan_default_ocr_is_skipped_when_unavailable():
     assert _sent_prompt(call) == pr.PROMPT
 
 
-def test_read_plan_default_ocr_uses_plan_ocr_when_available():
+def test_read_plan_default_ocr_uses_plan_ocr_when_available(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     with mock.patch.object(plan_ocr, "available", return_value=True), \
             mock.patch.object(plan_ocr, "read_lines", return_value=[line("14.30 x 10.40")]) as read:
         result, _ = _read_ocr(None, IN_RANGE)
@@ -754,11 +757,12 @@ def test_read_plan_default_ocr_uses_plan_ocr_when_available():
                                                  "basis": "rooms"}]}
 
 
-def test_cache_version_is_3_for_the_new_matching():
-    assert pr.CACHE_VERSION == 3
+def test_cache_version_is_4_for_the_ocr_flag():
+    assert pr.CACHE_VERSION == 4
 
 
 def test_end_to_end_real_ocr_fixes_a_floor_10_percent_too_small(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     monkeypatch.setattr(plan_ocr, "available", _REAL_OCR_AVAILABLE)  # undo the autouse off switch
     if not _REAL_OCR_AVAILABLE():
         pytest.skip("OCR model or onnxruntime missing")
@@ -796,6 +800,7 @@ def test_hint_text_no_longer_presents_candidates_as_floor_sizes():
 
 
 def test_end_to_end_two_floor_synthetic_plan_keeps_room_totals(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     monkeypatch.setattr(plan_ocr, "available", _REAL_OCR_AVAILABLE)  # undo the autouse off switch
     if not _REAL_OCR_AVAILABLE():
         pytest.skip("OCR model or onnxruntime missing")
@@ -999,3 +1004,59 @@ def test_concurrent_reads_with_nothing_pending_submit_once_each(ocr_gate):
     assert sorted(seen) == [b"x", b"y"]
     assert statuses == ["ok", "ok"]
     assert call.call_count == 2
+
+
+# ---- PLAN_OCR_HINTS: OCR is off unless the flag is "1" (or OCR is injected) ----
+
+def test_ocr_enabled_only_for_exact_1(monkeypatch):
+    for value, expected in [(None, False), ("", False), ("0", False), ("true", False), ("1", True)]:
+        if value is None:
+            monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+        else:
+            monkeypatch.setenv("PLAN_OCR_HINTS", value)
+        assert pr.ocr_enabled() is expected, value
+
+
+def test_flag_off_by_default_skips_ocr_entirely(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("OCR ran with PLAN_OCR_HINTS unset")
+
+    with mock.patch.object(plan_ocr, "available", return_value=True), \
+            mock.patch.object(plan_ocr, "read_lines", side_effect=must_not_run), \
+            mock.patch.object(pr, "_submit_ocr", side_effect=must_not_run):
+        result, call = _read_ocr(None, IN_RANGE)
+    assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "disabled", "floor_override": []}
+    assert _sent_prompt(call) == pr.PROMPT
+    assert pr.HINT_HEADER not in _sent_prompt(call)
+
+
+def test_injected_ocr_runs_even_with_flag_off(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    result, _ = _read_ocr(lambda image: [line("14.30 x 10.40")], IN_RANGE)
+    assert result["sources"]["ocr"] == "ok"
+    assert result["sources"]["floor_sizes"] == "ocr"
+
+
+def test_cache_key_differs_between_ocr_on_and_off(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    off = pr.plan_cache_key(PNG)
+    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
+    on = pr.plan_cache_key(PNG)
+    assert off != on
+    assert pr.CACHE_VERSION == 4
+
+
+def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
+    cache_file = tmp_path / "plan_reads.json"
+    calls = []
+    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
+    first = PlanJobs(reader=_counting_reader(calls), cache_file=cache_file)
+    assert wait(first, first.submit(b"plan", "image/png", "1.1.1.1")["job_id"])["status"] == "done"
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    second = PlanJobs(reader=_counting_reader(calls), cache_file=cache_file)
+    submitted = second.submit(b"plan", "image/png", "1.1.1.1")
+    assert submitted["status"] == "pending"  # a miss: the OCR-on entry is not reused
+    assert wait(second, submitted["job_id"])["status"] == "done"
+    assert len(calls) == 2

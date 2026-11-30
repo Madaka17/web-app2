@@ -26,7 +26,7 @@ export interface FloorOverrideSkipped {
 export interface PlanSources {
   floor_sizes: "ocr" | "ai";
   ocr_lines: number;
-  ocr: "ok" | "unavailable" | "error" | "timeout" | "busy";
+  ocr: "ok" | "disabled" | "unavailable" | "error" | "timeout" | "busy";
   floor_override?: Array<FloorOverride | FloorOverrideSkipped>;
 }
 

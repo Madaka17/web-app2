@@ -272,7 +272,7 @@ def run_live_plans(plans: list[dict], *, read, pause, on_plan=None) -> list[dict
         record = {"seed": seed, "params": params,
                   "truth": {"rooms": truth["rooms"], "floor_sizes": truth["floor_sizes"]},
                   "runs": []}
-        modes = (("ai", {"ocr": lambda b: []}), ("ai+ocr", {}))
+        modes = (("ai", {"ocr": lambda b: []}), ("ai+ocr", {"ocr": plan_ocr.read_lines}))
         for mode, kwargs in modes:
             if calls:
                 pause(LIVE_SPACING_S)
