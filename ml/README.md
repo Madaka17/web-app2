@@ -607,7 +607,13 @@ Run-to-run spread of total error: AI 1.4 points, AI+dims 2.8 points.
 - The AI-only baseline moved a lot compared with the previous run (for example, plan 3 went from 8.1 to 48.4), because the image pipeline changed. Run-to-run variance in the AI is therefore real.
 - The truth is hand-read, accurate to about ±5%.
 
-**Cache.** The default path's cache key is now `:ocr` (it was `:no-ocr`). Old `:no-ocr` entries were made with OCR off, which is what `PLAN_OCR_HINTS=0` gives now, so they stay correct and are never served for default reads. `CACHE_VERSION` stays at 6.
+**Cache.** The default path's cache key is now `:ocr` (it was `:no-ocr`). Old `:no-ocr` entries were made with OCR off, which is what `PLAN_OCR_HINTS=0` gives now, so they stay correct and are never served for default reads. `CACHE_VERSION` is now 7: the earlier default-on code also cached reads whose OCR fell back (model missing, timed out, busy, error) under `:ocr`. The bump drops those.
+
+A read is cached only if OCR did its job, or OCR is off. With OCR on, a read whose `sources.ocr` is not `ok` is returned to the caller but not stored, so it is retried on the next submit. This keeps a fresh machine, where the model may still be downloading, from pinning AI-only reads.
+
+**Images sent to the model.** Even with `PLAN_OCR_HINTS=0`, the AI image is now the server's 1,600 px copy of the 3,200 px upload, not the browser's own 1,600 px JPEG. The two have the same content, and the prompt is byte-identical. The browser's copy is no longer sent. Input that does not decode, or is over 40 megapixels, is refused as `bad_image` and is never forwarded.
+
+**Crop quality.** A floor-plan crop whose long edge is at most 1,600 px is sent at JPEG quality 95 and is not re-encoded. A larger crop is downscaled and re-encoded at quality 85, like any upload.
 
 ### Setup
 
@@ -660,7 +666,7 @@ applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
 `floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
 Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
 as `{skipped: "rooms_without_floor"}`. It is `[]` when nothing happened. The
-cache version is 6, and the OCR flag is part of the cache key, so OCR-on and
+cache version is 7, and the OCR flag is part of the cache key, so OCR-on and
 OCR-off reads of the same image never share an entry. Reads cached under older
 versions are dropped. OCR
 text is sent only inside the existing tokenme request.

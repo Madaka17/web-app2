@@ -27,12 +27,25 @@ export interface FloorOverrideSkipped {
   skipped: string;
 }
 
+/** The dimension-line chains the AI was given (present only when OCR ran). */
+export interface PlanDimsSource {
+  x_segments: number[];
+  y_segments: number[];
+  x_total: number | null;
+  y_total: number | null;
+  labels_kept: number;
+  labels_dropped: number;
+}
+
 /** How the read was produced. Optional: older APIs and cached reads omit it. */
 export interface PlanSources {
   floor_sizes: "ocr" | "ai";
   ocr_lines: number;
   ocr: "ok" | "disabled" | "unavailable" | "error" | "timeout" | "busy";
   floor_override?: Array<FloorOverride | FloorOverrideSkipped>;
+  /** The floor-plan box the AI read was cropped to (a page with several drawings). */
+  crop?: { bbox: [number, number, number, number]; reason: string };
+  dims?: PlanDimsSource;
 }
 
 export interface ReadPlan extends Plan {

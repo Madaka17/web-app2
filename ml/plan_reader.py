@@ -60,6 +60,7 @@ IDLE_S = 30
 
 MIMES = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_PIXELS = 40_000_000  # larger uploads are refused as bad_image; PIL's own bomb check is weaker
 ROOM_TYPES = ("living", "bedroom", "kitchen", "bathroom", "other")
 # The model guesses rooms too small; with thinking off, a 149 m² floor came back as 84 m².
 SCALE_BELOW = 0.7
@@ -75,7 +76,9 @@ AI_LONG_EDGE = 1600
 AI_JPEG_QUALITY = 85
 # A page with several drawings is cropped to the floor plan only if that box covers less of the page.
 CROP_MAX_AREA_FRAC = 0.85
-CROP_JPEG_QUALITY = 95  # the crop is encoded once more by ai_image, so keep it close to lossless
+# A crop whose long edge is at most AI_LONG_EDGE is sent at this quality (ai_image passes it through).
+# A larger crop is downscaled and re-encoded at AI_JPEG_QUALITY (q85), as any upload is.
+CROP_JPEG_QUALITY = 95
 # One OCR thread for the process. A timed-out pass keeps it busy until it finishes.
 # The pool thread is non-daemon, so interpreter exit joins it. That is acceptable:
 # a job is bounded by the engine's own run time (a few seconds), and a timed-out
@@ -112,7 +115,9 @@ MAX_PENDING = 10
 CACHE_SIZE = 200
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
-CACHE_VERSION = 6
+# 7: OCR-fallback reads (model missing, timed out, busy) were cached under ":ocr" before the
+# no-cache-on-fallback rule. Bumping drops those, so they are not served for default reads.
+CACHE_VERSION = 7
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
@@ -149,6 +154,22 @@ def load_env(path: Path = Path(__file__).resolve().parent.parent / ".env") -> No
             os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
+def _open_checked(image: bytes) -> Image.Image:
+    """The decoded image, or PlanError('bad_image') if it does not decode or is over MAX_PIXELS.
+
+    Opened and fully loaded here, so a truncated file or a decompression bomb is refused
+    before anything is sent on.
+    """
+    try:
+        im = Image.open(io.BytesIO(image))
+        im.load()
+    except Exception as e:
+        raise PlanError("bad_image") from e
+    if im.width * im.height > MAX_PIXELS:
+        raise PlanError("bad_image")
+    return im
+
+
 def decode_image(b64: str, mime: str) -> bytes:
     """Validated image bytes, or PlanError('bad_image')."""
     if mime not in MIMES or not isinstance(b64, str):
@@ -164,6 +185,8 @@ def decode_image(b64: str, mime: str) -> bytes:
     )
     if not data or len(data) > MAX_IMAGE_BYTES or not magic_ok:
         raise PlanError("bad_image")
+    with _open_checked(data):
+        pass
     return data
 
 
@@ -478,6 +501,17 @@ def plan_cache_key(image: bytes) -> str:
     return hashlib.sha256(image).hexdigest() + (":ocr" if ocr_enabled() else ":no-ocr")
 
 
+def _cacheable(result: dict) -> bool:
+    """A read is cached only if it had what its cache key promises.
+
+    With OCR on, a read whose OCR did not run to completion (model missing, timed out, busy,
+    error) is AI-only, and must not be served later as if it had OCR. With OCR off, every read is AI-only by design.
+    """
+    if not ocr_enabled():
+        return True
+    return result.get("sources", {}).get("ocr") == "ok"
+
+
 def _flatten_white(im: Image.Image) -> Image.Image:
     """RGB copy of im with any transparency composited onto white."""
     if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
@@ -492,11 +526,10 @@ def _floor_plan_crop(image: bytes, lines: list[dict]) -> tuple[bytes, str, list[
     that box covers under CROP_MAX_AREA_FRAC of the page. None otherwise, including for bytes that
     do not decode. The bbox is in whole pixels of the full upload, rounded outward."""
     try:
-        im = Image.open(io.BytesIO(image))
-    except Exception:
+        im = _open_checked(image)
+    except PlanError:
         return None
     with im:
-        im.load()
         w, h = im.size
         box = pd.floor_plan_bbox(lines, w, h)
         if box is None:
@@ -505,6 +538,8 @@ def _floor_plan_crop(image: bytes, lines: list[dict]) -> tuple[bytes, str, list[
         y0 = max(0, math.floor(round(box[1], 3)))
         x1 = min(w, math.ceil(round(box[2], 3)))
         y1 = min(h, math.ceil(round(box[3], 3)))
+        if x1 <= x0 or y1 <= y0:
+            return None
         if (x1 - x0) * (y1 - y0) >= CROP_MAX_AREA_FRAC * w * h:
             return None
         buf = io.BytesIO()
@@ -516,22 +551,18 @@ def _floor_plan_crop(image: bytes, lines: list[dict]) -> tuple[bytes, str, list[
 def ai_image(image: bytes, mime: str) -> tuple[bytes, str]:
     """The copy the model reads: long edge AI_LONG_EDGE, flattened onto white, JPEG q85.
 
-    An image whose long edge is already at most AI_LONG_EDGE is returned unchanged. So is
-    input that does not decode: the model then gets exactly what the upload held.
+    An image whose long edge is already at most AI_LONG_EDGE and that decodes cleanly is
+    returned as the same bytes, not re-encoded. Input that does not decode, or is over
+    MAX_PIXELS, raises PlanError("bad_image"). The full upload is never sent to the model.
     """
-    try:
-        with Image.open(io.BytesIO(image)) as im:
-            im.load()
-            w, h = im.size
-            if max(w, h) <= AI_LONG_EDGE:
-                return image, mime
-            flat = _flatten_white(im)
-            scale = AI_LONG_EDGE / max(w, h)
-            size = (max(1, round(w * scale)), max(1, round(h * scale)))
-            flat = flat.resize(size, Image.Resampling.LANCZOS)
-    except Exception as e:
-        log.info("plan AI copy not made; sending the upload as it is: %s", e)
-        return image, mime
+    with _open_checked(image) as im:
+        w, h = im.size
+        if max(w, h) <= AI_LONG_EDGE:
+            return image, mime
+        flat = _flatten_white(im)
+    scale = AI_LONG_EDGE / max(w, h)
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    flat = flat.resize(size, Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     flat.save(buf, "JPEG", quality=AI_JPEG_QUALITY)
     return buf.getvalue(), "image/jpeg"
@@ -652,6 +683,8 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     # The flag is read here and again at submit (plan_cache_key). A known narrow race:
     # if it changed between the two, a read could be cached under the wrong key. This is
     # acceptable because PLAN_OCR_HINTS is process config that does not change at runtime.
+    # Refuses undecodable or oversized input before OCR runs or anything is sent.
+    ai_bytes, ai_mime = ai_image(image, mime)
     hints = None  # None: OCR is off, so there are no hints and no override
     lines: list[dict] = []
     if ocr is not None or ocr_enabled():
@@ -667,7 +700,6 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
             log.warning("plan dims hint failed; reading without it: %s", e)
             paragraph, dims_info, ocr_status = "", None, "error"
     prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
-    ai_bytes, ai_mime = ai_image(image, mime)
     crop = None
     if ocr_status == "ok":
         try:
@@ -873,11 +905,12 @@ class PlanJobs:
             update = {"status": "error", "code": "upstream"}
         else:
             update = {"status": "done", "result": result}
-            with self._lock:
-                self._cache[digest] = result
-                while len(self._cache) > CACHE_SIZE:
-                    self._cache.popitem(last=False)
-                self._save_cache()  # under the lock so a slower write cannot overwrite a newer snapshot
+            if _cacheable(result):
+                with self._lock:
+                    self._cache[digest] = result
+                    while len(self._cache) > CACHE_SIZE:
+                        self._cache.popitem(last=False)
+                    self._save_cache()  # under the lock so a slower write cannot overwrite a newer snapshot
         with self._lock:
             if job_id in self._jobs:
                 self._jobs[job_id].update(update)
