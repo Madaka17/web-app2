@@ -21,6 +21,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+from PIL import Image
+
 import pytest
 
 import plan_dims as pd
@@ -29,7 +31,14 @@ import plan_reader as pr
 from plan_reader import PlanError, PlanJobs, clean, decode_image, parse, read_plan
 from plan_reader import apply_hints, hint_text, ocr_hints, parse_raw
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+def _png(w, h, mode="RGB") -> bytes:
+    buf = io.BytesIO()
+    Image.new(mode, (w, h)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+PNG = _png(8, 8)  # a real, decodable image: undecodable bytes are rejected as bad_image
+PAGE = _png(1200, 900)  # the page size the OCR fakes were drawn on
 GOOD = {
     "floors": 1,
     "rooms": [
@@ -268,7 +277,7 @@ def test_jobs_limit_per_ip_and_cache_is_free():
 
     def reader(image, mime):
         calls.append(image)
-        return clean(GOOD)
+        return _ok_read()
 
     jobs = PlanJobs(reader=reader, cache_file=None)
     first = jobs.submit(b"img-0", "image/png", "1.1.1.1")
@@ -293,10 +302,15 @@ def test_jobs_site_wide_cap_and_errors():
     assert jobs.get("nope") is None
 
 
+def _ok_read():
+    """A read that had OCR (sources.ocr == "ok"), so the cache keeps it."""
+    return {**clean(GOOD), "sources": {"floor_sizes": "ai", "ocr_lines": 0, "floor_override": [], "ocr": "ok"}}
+
+
 def _counting_reader(calls):
     def reader(image, mime):
         calls.append(image)
-        return clean(GOOD)
+        return _ok_read()
     return reader
 
 
@@ -403,7 +417,7 @@ _REAL_OCR_AVAILABLE = plan_ocr.available
 def _no_ocr_model(monkeypatch):
     """The OCR model is off unless a test turns it back on, so no test loads it by accident."""
     monkeypatch.setattr(plan_ocr, "available", lambda: False)
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # OCR is off by default
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # OCR is on by default; the model is stubbed unavailable here
 
 
 def test_parse_raw_returns_the_unclean_dict():
@@ -638,7 +652,7 @@ def test_apply_hints_floorless_rooms_count_as_floor_1_only_for_one_floor_houses(
 def _read_ocr(ocr, answer=GOOD):
     with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
             mock.patch("urllib.request.urlopen", return_value=reply(json.dumps(answer))) as call:
-        result = read_plan(PNG, "image/png", ocr=ocr)
+        result = read_plan(PAGE, "image/png", ocr=ocr)  # a real page the size of the fake OCR boxes
     return result, call
 
 
@@ -753,14 +767,14 @@ def test_read_plan_default_ocr_uses_plan_ocr_when_available(monkeypatch):
     with mock.patch.object(plan_ocr, "available", return_value=True), \
             mock.patch.object(plan_ocr, "read_lines", return_value=[line("14.30 x 10.40")]) as read:
         result, _ = _read_ocr(None, IN_RANGE)
-    read.assert_called_once_with(PNG)
+    read.assert_called_once_with(PAGE, max_side=3600)
     assert result["sources"] == {"floor_sizes": "ocr", "ocr_lines": 1, "ocr": "ok",
                                  "floor_override": [{"floor": 1, "ai_area": 100.0, "ocr_area": 148.72,
                                                  "basis": "rooms"}], "dims": {"x_segments": [], "y_segments": [], "x_total": None, "y_total": None, "labels_kept": 0, "labels_dropped": 0}}
 
 
-def test_cache_version_is_5_for_the_ocr_flag():
-    assert pr.CACHE_VERSION == 5
+def test_cache_version_is_7_for_the_ocr_flag():
+    assert pr.CACHE_VERSION == 7
 
 
 def test_end_to_end_real_ocr_fixes_a_floor_10_percent_too_small(monkeypatch):
@@ -931,12 +945,12 @@ def test_overlapping_fast_reads_both_get_ocr_and_both_call_the_ai(ocr_gate):
     results = {}
     with mock.patch.object(pr, "OCR_BUDGET_S", 3.0), _urlopen_always_answers() as call:
         t1 = threading.Thread(target=lambda: results.__setitem__(
-            "a", read_plan(b"a", "image/png", ocr=slow_first)))
+            "a", read_plan(_png(8, 8), "image/png", ocr=slow_first)))
         t1.start()
         assert first_started.wait(5)
         running = pr._ocr_future
         t2 = threading.Thread(target=lambda: results.__setitem__(
-            "b", read_plan(b"b", "image/png", ocr=lambda image: [line("14.30 x 10.40")])))
+            "b", read_plan(_png(8, 9), "image/png", ocr=lambda image: [line("14.30 x 10.40")])))
         t2.start()
         _wait_until(lambda: pr._ocr_future is not running)  # second job is queued behind the first
         ocr_gate.set()
@@ -996,22 +1010,22 @@ def test_concurrent_reads_with_nothing_pending_submit_once_each(ocr_gate):
 
     with mock.patch.object(pr, "_ocr_pool", pool), mock.patch.object(pr, "OCR_BUDGET_S", 3.0), \
             _urlopen_always_answers() as call:
-        threads = [threading.Thread(target=worker, args=(b"x",)),
-                   threading.Thread(target=worker, args=(b"y",))]
+        threads = [threading.Thread(target=worker, args=(_png(8, 8),)),
+                   threading.Thread(target=worker, args=(_png(8, 9),))]
         for t in threads:
             t.start()
         for t in threads:
             t.join(5)
     assert pool.count == 2
-    assert sorted(seen) == [b"x", b"y"]
+    assert sorted(seen) == sorted([_png(8, 8), _png(8, 9)])
     assert statuses == ["ok", "ok"]
     assert call.call_count == 2
 
 
-# ---- PLAN_OCR_HINTS: OCR is off unless the flag is "1" (or OCR is injected) ----
+# ---- PLAN_OCR_HINTS: OCR is on unless the flag is exactly "0" (or OCR is injected) ----
 
-def test_ocr_enabled_only_for_exact_1(monkeypatch):
-    for value, expected in [(None, False), ("", False), ("0", False), ("true", False), ("1", True)]:
+def test_ocr_enabled_unless_flag_is_exactly_0(monkeypatch):
+    for value, expected in [(None, True), ("", True), ("1", True), ("true", True), ("0", False), (" 0 ", False)]:
         if value is None:
             monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
         else:
@@ -1019,11 +1033,18 @@ def test_ocr_enabled_only_for_exact_1(monkeypatch):
         assert pr.ocr_enabled() is expected, value
 
 
-def test_flag_off_by_default_skips_ocr_entirely(monkeypatch):
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+def test_default_on_without_the_model_reads_with_the_ai_only(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # the autouse fixture makes the model unavailable
+    result, call = _read_ocr(None, IN_RANGE)
+    assert result["sources"]["ocr"] == "unavailable"
+    assert pr.HINT_HEADER not in _sent_prompt(call)
+
+
+def test_flag_0_skips_ocr_entirely(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
 
     def must_not_run(*args, **kwargs):
-        raise AssertionError("OCR ran with PLAN_OCR_HINTS unset")
+        raise AssertionError("OCR ran with PLAN_OCR_HINTS=0")
 
     with mock.patch.object(plan_ocr, "available", return_value=True), \
             mock.patch.object(plan_ocr, "read_lines", side_effect=must_not_run), \
@@ -1042,21 +1063,20 @@ def test_injected_ocr_runs_even_with_flag_off(monkeypatch):
 
 
 def test_cache_key_differs_between_ocr_on_and_off(monkeypatch):
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
     off = pr.plan_cache_key(PNG)
-    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
     on = pr.plan_cache_key(PNG)
     assert off != on
-    assert pr.CACHE_VERSION == 5
+    assert pr.CACHE_VERSION == 7
 
 
 def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
     cache_file = tmp_path / "plan_reads.json"
     calls = []
-    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     first = PlanJobs(reader=_counting_reader(calls), cache_file=cache_file)
     assert wait(first, first.submit(b"plan", "image/png", "1.1.1.1")["job_id"])["status"] == "done"
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
     second = PlanJobs(reader=_counting_reader(calls), cache_file=cache_file)
     submitted = second.submit(b"plan", "image/png", "1.1.1.1")
     assert submitted["status"] == "pending"  # a miss: the OCR-on entry is not reused
@@ -1139,8 +1159,81 @@ def test_ocr_off_result_has_no_dims_source():
     assert "dims" not in result["sources"]
 
 
-def test_cache_version_is_5_for_the_dimension_prompt():
-    assert pr.CACHE_VERSION == 5
+def test_undecodable_bytes_with_a_png_header_are_bad_image():
+    fake = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode()
+    raises("bad_image", decode_image, fake, "image/png")
+    raises("bad_image", pr.ai_image, b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "image/png")
+
+
+def test_image_over_40_megapixels_is_bad_image():
+    big = base64.b64encode(_png(6400, 6500, "L")).decode()  # 41.6 MP, a few KB as PNG
+    raises("bad_image", decode_image, big, "image/png")
+
+
+def test_decompression_bomb_is_bad_image(monkeypatch):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)  # 100 x 100 is over twice this: PIL raises
+    bomb = _png(100, 100)
+    raises("bad_image", decode_image, base64.b64encode(bomb).decode(), "image/png")
+    raises("bad_image", pr.ai_image, bomb, "image/png")
+
+
+def test_corrupt_image_is_rejected_before_any_http_call():
+    with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
+            mock.patch("urllib.request.urlopen", return_value=reply(json.dumps(GOOD))) as call:
+        raises("bad_image", read_plan, b"not an image", "image/jpeg")
+    assert call.call_count == 0
+
+
+def test_fallback_read_is_not_cached(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # OCR on, but the model is missing
+    calls = []
+
+    def reader(image, mime):
+        calls.append(image)
+        return {**clean(GOOD), "sources": {"floor_sizes": "ai", "ocr_lines": 0, "floor_override": [], "ocr": "unavailable"}}
+
+    jobs = PlanJobs(reader=reader, cache_file=None)
+    assert wait(jobs, jobs.submit(b"img", "image/png", "1.1.1.1")["job_id"])["status"] == "done"
+    assert wait(jobs, jobs.submit(b"img", "image/png", "1.1.1.1")["job_id"])["status"] == "done"
+    assert len(calls) == 2  # the second submit ran the reader again
+
+
+def test_ok_ocr_read_is_cached(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    calls = []
+
+    def reader(image, mime):
+        calls.append(image)
+        return {**clean(GOOD), "sources": {"floor_sizes": "ai", "ocr_lines": 3, "floor_override": [], "ocr": "ok"}}
+
+    jobs = PlanJobs(reader=reader, cache_file=None)
+    wait(jobs, jobs.submit(b"img", "image/png", "1.1.1.1")["job_id"])
+    assert jobs.submit(b"img", "image/png", "1.1.1.1")["status"] == "done"
+    assert len(calls) == 1
+
+
+def test_reads_are_cached_as_before_with_the_flag_at_0(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
+    calls = []
+
+    def reader(image, mime):
+        calls.append(image)
+        return {**clean(GOOD), "sources": {"floor_sizes": "ai", "ocr_lines": 0, "floor_override": [], "ocr": "disabled"}}
+
+    jobs = PlanJobs(reader=reader, cache_file=None)
+    wait(jobs, jobs.submit(b"img", "image/png", "1.1.1.1")["job_id"])
+    assert jobs.submit(b"img", "image/png", "1.1.1.1")["status"] == "done"
+    assert len(calls) == 1
+
+
+def test_degenerate_crop_box_gives_no_crop(monkeypatch):
+    for box in ([10.0, 10.0, 10.0, 50.0], [10.0, 10.0, 50.0, 10.0]):
+        monkeypatch.setattr(pd, "floor_plan_bbox", lambda lines, w, h, box=box: box)
+        assert pr._floor_plan_crop(_noisy_jpeg(400, 300), []) is None
+
+
+def test_cache_version_is_7_for_the_fallback_fix():
+    assert pr.CACHE_VERSION == 7  # drops OCR-fallback reads already stored under the :ocr key
 
 
 def test_read_plan_survives_malformed_ocr_boxes():
@@ -1168,3 +1261,130 @@ def test_a_failing_dims_hint_falls_back_to_the_plain_prompt():
     assert result["sources"]["ocr"] == "error"
     assert "dims" not in result["sources"]
     assert warn.call_count == 1
+
+
+# --- Part A: full-resolution upload, AI copy at 1600 px ---------------------------------
+
+def _jpeg(w, h, color=(120, 60, 30)):
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def test_ai_image_downscales_a_large_image_to_1600_long_edge():
+    src = _jpeg(3200, 2000)
+    out, mime = pr.ai_image(src, "image/jpeg")
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.format == "JPEG"
+        assert im.size == (1600, 1000)
+    assert len(out) < len(src)
+
+
+def test_ai_image_passes_a_small_image_through_byte_identical():
+    src = _jpeg(1200, 900)
+    out, mime = pr.ai_image(src, "image/jpeg")
+    assert out == src
+    assert mime == "image/jpeg"
+
+
+def test_ai_image_flattens_a_png_with_alpha_onto_white():
+    img = Image.new("RGBA", (2000, 1000), (0, 0, 0, 0))  # fully transparent
+    img.paste((0, 0, 0, 255), (900, 400, 1100, 600))     # an opaque black block in the middle
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    out, mime = pr.ai_image(buf.getvalue(), "image/png")
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.mode == "RGB" and max(im.size) == 1600
+        r, g, b = im.getpixel((5, 5))
+        assert min(r, g, b) >= 250  # transparent corner is white, not black
+        cx, cy = im.size[0] // 2, im.size[1] // 2
+        assert max(im.getpixel((cx, cy))) <= 20  # the opaque block stays dark
+
+
+def test_ai_image_passes_undecodable_bytes_through_unchanged():
+    out, mime = pr.ai_image(PNG, "image/png")
+    assert out == PNG and mime == "image/png"
+
+
+def test_plan_ocr_full_resolution_budget_and_cache_version_7():
+    assert pr.CACHE_VERSION == 7
+    assert pr.OCR_MAX_SIDE == 3600
+
+
+# --- Part B: crop a multi-drawing page to its floor plan before the AI read --------------
+
+def _noisy_jpeg(w, h):
+    buf = io.BytesIO()
+    Image.effect_noise((w, h), 60).convert("RGB").save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def _two_drawings_lines():
+    """Fake OCR for a 3200 x 2000 page: a floor plan with two rooms at the left, a second
+    drawing with no room labels at the right."""
+    return [
+        boxed("4.00", 400, 300), boxed("3.00", 520, 300), boxed("1.50", 640, 300),
+        boxed("2.00", 220, 500, w=20, h=60), boxed("3.50", 220, 620, w=20, h=60),
+        boxed("ห้องนอน 1", 500, 500, w=100), boxed("ห้องน้ำ", 700, 600, w=100),
+        boxed("1.30", 2400, 300), boxed("7.00", 2500, 300),
+        boxed("9.50", 2300, 700, w=20, h=60), boxed("8.20", 2300, 900, w=20, h=60),
+    ]
+
+
+def _sent_image_bytes(call) -> bytes:
+    url = json.loads(call.call_args[0][0].data)["messages"][0]["content"][1]["image_url"]["url"]
+    return base64.b64decode(url.split(",", 1)[1])
+
+
+def _read_with_key(page, mime, ocr):
+    with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
+            mock.patch("urllib.request.urlopen", return_value=reply(json.dumps(GOOD))) as call:
+        result = read_plan(page, mime, ocr=ocr)
+    return result, call
+
+
+def test_multi_drawing_page_is_cropped_to_the_floor_plan_for_the_ai():
+    page = _noisy_jpeg(3200, 2000)
+    result, call = _read_with_key(page, "image/jpeg", lambda image: _two_drawings_lines())
+    assert result["sources"]["crop"] == {"bbox": [18, 170, 852, 770], "reason": "multiple_drawings"}
+    sent = _sent_image_bytes(call)
+    assert len(sent) < len(page)
+    with Image.open(io.BytesIO(sent)) as im:
+        assert im.size == (834, 600)  # the crop, under the 1600 px AI edge so it passes through
+
+
+def test_no_crop_for_a_single_drawing_page_and_the_ai_gets_the_full_upload():
+    page = _noisy_jpeg(3200, 2000)
+    result, call = _read_with_key(page, "image/jpeg", lambda image: dim_plan())
+    assert "crop" not in result["sources"]
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]
+
+
+def test_no_crop_when_the_box_covers_85_percent_or_more_of_the_page():
+    page = _noisy_jpeg(3200, 2000)
+    with mock.patch.object(pd, "floor_plan_bbox", return_value=(0, 0, 3200, 1900)):
+        result, call = _read_with_key(page, "image/jpeg", lambda image: _two_drawings_lines())
+    assert "crop" not in result["sources"]
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]
+
+
+def test_crop_failure_gives_the_full_image_and_one_warning():
+    page = _noisy_jpeg(3200, 2000)
+    with mock.patch.object(pd, "floor_plan_bbox", side_effect=RuntimeError("boom")), \
+            mock.patch.object(pr.log, "warning") as warn:
+        result, call = _read_with_key(page, "image/jpeg", lambda image: _two_drawings_lines())
+    assert "crop" not in result["sources"]
+    assert result["sources"]["ocr"] == "ok"
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]
+    assert warn.call_count == 1
+
+
+def test_ocr_off_sends_only_the_ai_copy_of_the_full_upload(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
+    page = _noisy_jpeg(3200, 2000)
+    result, call = _read_with_key(page, "image/jpeg", None)
+    assert "crop" not in result["sources"]
+    assert result["sources"]["ocr"] == "disabled"
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]

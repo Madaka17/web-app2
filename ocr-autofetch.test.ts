@@ -2,37 +2,38 @@ import { describe, expect, it } from 'vitest';
 import { fetchFailureReason, shouldAutoFetchOcr } from './ocr-autofetch';
 
 describe('shouldAutoFetchOcr', () => {
-  it('fetches when PLAN_OCR_HINTS=1, the ml venv exists and the OCR model is missing', () => {
+  it('fetches by default (PLAN_OCR_HINTS unset) when the ml venv exists and the OCR model is missing', () => {
+    expect(shouldAutoFetchOcr({}, true, false)).toBe(true);
+  });
+
+  it('fetches when PLAN_OCR_HINTS is any value other than 0', () => {
     expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '1' }, true, false)).toBe(true);
+    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: 'true' }, true, false)).toBe(true);
+    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '' }, true, false)).toBe(true);
   });
 
-  it('does nothing when PLAN_OCR_HINTS is unset (OCR is off by default)', () => {
-    expect(shouldAutoFetchOcr({}, true, false)).toBe(false);
-  });
-
-  it('does nothing when PLAN_OCR_HINTS is not exactly 1', () => {
+  it('does nothing when PLAN_OCR_HINTS=0 (explicit opt-out)', () => {
     expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '0' }, true, false)).toBe(false);
-    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: 'true' }, true, false)).toBe(false);
   });
 
   it('does nothing when the OCR model is already there', () => {
-    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '1' }, true, true)).toBe(false);
+    expect(shouldAutoFetchOcr({}, true, true)).toBe(false);
   });
 
   it('does nothing without the ml venv python', () => {
-    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '1' }, false, false)).toBe(false);
+    expect(shouldAutoFetchOcr({}, false, false)).toBe(false);
   });
 
   it('is skipped when PLAN_OCR_AUTOFETCH=0', () => {
-    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '1', PLAN_OCR_AUTOFETCH: '0' }, true, false)).toBe(false);
+    expect(shouldAutoFetchOcr({ PLAN_OCR_AUTOFETCH: '0' }, true, false)).toBe(false);
   });
 
   it('is skipped under vitest', () => {
-    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '1', VITEST: 'true' }, true, false)).toBe(false);
+    expect(shouldAutoFetchOcr({ VITEST: 'true' }, true, false)).toBe(false);
   });
 
   it('still fetches for other PLAN_OCR_AUTOFETCH values', () => {
-    expect(shouldAutoFetchOcr({ PLAN_OCR_HINTS: '1', PLAN_OCR_AUTOFETCH: '1' }, true, false)).toBe(true);
+    expect(shouldAutoFetchOcr({ PLAN_OCR_AUTOFETCH: '1' }, true, false)).toBe(true);
   });
 });
 

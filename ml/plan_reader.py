@@ -18,6 +18,7 @@ import base64
 import binascii
 import contextlib
 import copy
+import functools
 import hashlib
 import http.client
 import io
@@ -59,6 +60,7 @@ IDLE_S = 30
 
 MIMES = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_PIXELS = 40_000_000  # larger uploads are refused as bad_image; PIL's own bomb check is weaker
 ROOM_TYPES = ("living", "bedroom", "kitchen", "bathroom", "other")
 # The model guesses rooms too small; with thinking off, a 149 m² floor came back as 84 m².
 SCALE_BELOW = 0.7
@@ -67,6 +69,16 @@ SCALE_TO = 0.85
 # OCR hints. OCR runs before the model call. Past OCR_BUDGET_S the read goes on
 # without hints; the OCR thread is not cancelled and its result is discarded.
 OCR_BUDGET_S = 6.0
+# OCR reads the full upload; read_lines downscales to this long edge itself.
+OCR_MAX_SIDE = 3600
+# The AI copy: the browser used to send 1600 px JPEG q85, so the model input stays the same.
+AI_LONG_EDGE = 1600
+AI_JPEG_QUALITY = 85
+# A page with several drawings is cropped to the floor plan only if that box covers less of the page.
+CROP_MAX_AREA_FRAC = 0.85
+# A crop whose long edge is at most AI_LONG_EDGE is sent at this quality (ai_image passes it through).
+# A larger crop is downscaled and re-encoded at AI_JPEG_QUALITY (q85), as any upload is.
+CROP_JPEG_QUALITY = 95
 # One OCR thread for the process. A timed-out pass keeps it busy until it finishes.
 # The pool thread is non-daemon, so interpreter exit joins it. That is acceptable:
 # a job is bounded by the engine's own run time (a few seconds), and a timed-out
@@ -103,7 +115,9 @@ MAX_PENDING = 10
 CACHE_SIZE = 200
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
-CACHE_VERSION = 5
+# 7: OCR-fallback reads (model missing, timed out, busy) were cached under ":ocr" before the
+# no-cache-on-fallback rule. Bumping drops those, so they are not served for default reads.
+CACHE_VERSION = 7
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
@@ -140,6 +154,22 @@ def load_env(path: Path = Path(__file__).resolve().parent.parent / ".env") -> No
             os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
+def _open_checked(image: bytes) -> Image.Image:
+    """The decoded image, or PlanError('bad_image') if it does not decode or is over MAX_PIXELS.
+
+    Opened and fully loaded here, so a truncated file or a decompression bomb is refused
+    before anything is sent on.
+    """
+    try:
+        im = Image.open(io.BytesIO(image))
+        im.load()
+    except Exception as e:
+        raise PlanError("bad_image") from e
+    if im.width * im.height > MAX_PIXELS:
+        raise PlanError("bad_image")
+    return im
+
+
 def decode_image(b64: str, mime: str) -> bytes:
     """Validated image bytes, or PlanError('bad_image')."""
     if mime not in MIMES or not isinstance(b64, str):
@@ -155,6 +185,8 @@ def decode_image(b64: str, mime: str) -> bytes:
     )
     if not data or len(data) > MAX_IMAGE_BYTES or not magic_ok:
         raise PlanError("bad_image")
+    with _open_checked(data):
+        pass
     return data
 
 
@@ -451,16 +483,89 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
 
 
 def ocr_enabled() -> bool:
-    """True only when PLAN_OCR_HINTS is exactly "1". Off by default: OCR hints did not help on real plans.
+    """True unless PLAN_OCR_HINTS is exactly "0". On by default since 2026-12-01 (full-resolution OCR).
 
+    Any other value, or unset, enables OCR. Whether OCR actually runs also needs the model
+    (plan_ocr.available()); without it the read goes ahead with the AI only.
     Read on every call, not at import, so tests can monkeypatch the environment.
     """
-    return os.environ.get("PLAN_OCR_HINTS", "").strip() == "1"
+    return os.environ.get("PLAN_OCR_HINTS", "").strip() != "0"
 
 
 def plan_cache_key(image: bytes) -> str:
-    """Cache key for one read. The OCR flag is part of it, so OCR-on and OCR-off reads never share an entry."""
+    """Cache key for one read. The OCR flag is part of it, so OCR-on and OCR-off reads never share an entry.
+
+    Note: the default path is now ":ocr". Old ":no-ocr" entries were made with OCR off, which is
+    what PLAN_OCR_HINTS=0 gives now, so they stay correct and are never served for default reads.
+    """
     return hashlib.sha256(image).hexdigest() + (":ocr" if ocr_enabled() else ":no-ocr")
+
+
+def _cacheable(result: dict) -> bool:
+    """A read is cached only if it had what its cache key promises.
+
+    With OCR on, a read whose OCR did not run to completion (model missing, timed out, busy,
+    error) is AI-only, and must not be served later as if it had OCR. With OCR off, every read is AI-only by design.
+    """
+    if not ocr_enabled():
+        return True
+    return result.get("sources", {}).get("ocr") == "ok"
+
+
+def _flatten_white(im: Image.Image) -> Image.Image:
+    """RGB copy of im with any transparency composited onto white."""
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        return Image.alpha_composite(white, rgba).convert("RGB")
+    return im.convert("RGB")
+
+
+def _floor_plan_crop(image: bytes, lines: list[dict]) -> tuple[bytes, str, list[int]] | None:
+    """(AI image, mime, bbox) cropped to the floor plan, when the page holds several drawings and
+    that box covers under CROP_MAX_AREA_FRAC of the page. None otherwise, including for bytes that
+    do not decode. The bbox is in whole pixels of the full upload, rounded outward."""
+    try:
+        im = _open_checked(image)
+    except PlanError:
+        return None
+    with im:
+        w, h = im.size
+        box = pd.floor_plan_bbox(lines, w, h)
+        if box is None:
+            return None
+        x0 = max(0, math.floor(round(box[0], 3)))
+        y0 = max(0, math.floor(round(box[1], 3)))
+        x1 = min(w, math.ceil(round(box[2], 3)))
+        y1 = min(h, math.ceil(round(box[3], 3)))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        if (x1 - x0) * (y1 - y0) >= CROP_MAX_AREA_FRAC * w * h:
+            return None
+        buf = io.BytesIO()
+        _flatten_white(im.crop((x0, y0, x1, y1))).save(buf, "JPEG", quality=CROP_JPEG_QUALITY)
+    ai_bytes, ai_mime = ai_image(buf.getvalue(), "image/jpeg")
+    return ai_bytes, ai_mime, [x0, y0, x1, y1]
+
+
+def ai_image(image: bytes, mime: str) -> tuple[bytes, str]:
+    """The copy the model reads: long edge AI_LONG_EDGE, flattened onto white, JPEG q85.
+
+    An image whose long edge is already at most AI_LONG_EDGE and that decodes cleanly is
+    returned as the same bytes, not re-encoded. Input that does not decode, or is over
+    MAX_PIXELS, raises PlanError("bad_image"). The full upload is never sent to the model.
+    """
+    with _open_checked(image) as im:
+        w, h = im.size
+        if max(w, h) <= AI_LONG_EDGE:
+            return image, mime
+        flat = _flatten_white(im)
+    scale = AI_LONG_EDGE / max(w, h)
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    flat = flat.resize(size, Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=AI_JPEG_QUALITY)
+    return buf.getvalue(), "image/jpeg"
 
 
 def _expire(resp, expired: threading.Event) -> None:
@@ -552,7 +657,7 @@ def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str, list[dict]]:
                 _ocr_warned = True
                 log.warning("plan OCR unavailable; reading with AI only")
             return empty, "unavailable", []
-        ocr = plan_ocr.read_lines
+        ocr = functools.partial(plan_ocr.read_lines, max_side=OCR_MAX_SIDE)
     future = _submit_ocr(image, ocr)
     if future is None:
         log.warning("plan OCR still running from a timed-out read; reading with AI only")
@@ -578,6 +683,8 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     # The flag is read here and again at submit (plan_cache_key). A known narrow race:
     # if it changed between the two, a read could be cached under the wrong key. This is
     # acceptable because PLAN_OCR_HINTS is process config that does not change at runtime.
+    # Refuses undecodable or oversized input before OCR runs or anything is sent.
+    ai_bytes, ai_mime = ai_image(image, mime)
     hints = None  # None: OCR is off, so there are no hints and no override
     lines: list[dict] = []
     if ocr is not None or ocr_enabled():
@@ -593,7 +700,16 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
             log.warning("plan dims hint failed; reading without it: %s", e)
             paragraph, dims_info, ocr_status = "", None, "error"
     prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
-    b64 = base64.b64encode(image).decode()
+    crop = None
+    if ocr_status == "ok":
+        try:
+            cropped = _floor_plan_crop(image, lines)
+        except Exception as e:  # the crop is optional: the read goes ahead on the full page
+            log.warning("plan floor-plan crop failed; reading the full page: %s", e)
+            cropped = None
+        if cropped is not None:
+            ai_bytes, ai_mime, crop = cropped
+    b64 = base64.b64encode(ai_bytes).decode()
     body = json.dumps({
         "model": MODEL,
         "temperature": 0,
@@ -603,7 +719,7 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
         "chat_template_kwargs": {"thinking": False},
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            {"type": "image_url", "image_url": {"url": f"data:{ai_mime};base64,{b64}"}},
         ]}],
     }).encode()
     req = urllib.request.Request(URL, body, {
@@ -689,6 +805,8 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     result["sources"] = {**sources, "ocr": ocr_status}
     if dims_info is not None and ocr_status == "ok":
         result["sources"]["dims"] = _dims_source(dims_info)
+    if crop is not None:
+        result["sources"]["crop"] = {"bbox": crop, "reason": "multiple_drawings"}
     return result
 
 
@@ -787,11 +905,12 @@ class PlanJobs:
             update = {"status": "error", "code": "upstream"}
         else:
             update = {"status": "done", "result": result}
-            with self._lock:
-                self._cache[digest] = result
-                while len(self._cache) > CACHE_SIZE:
-                    self._cache.popitem(last=False)
-                self._save_cache()  # under the lock so a slower write cannot overwrite a newer snapshot
+            if _cacheable(result):
+                with self._lock:
+                    self._cache[digest] = result
+                    while len(self._cache) > CACHE_SIZE:
+                        self._cache.popitem(last=False)
+                    self._save_cache()  # under the lock so a slower write cannot overwrite a newer snapshot
         with self._lock:
             if job_id in self._jobs:
                 self._jobs[job_id].update(update)

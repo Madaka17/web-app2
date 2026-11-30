@@ -4,6 +4,8 @@ Run: cd ml && PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest -q test_
 """
 from __future__ import annotations
 
+import pytest
+
 import plan_dims as pd
 
 
@@ -321,3 +323,36 @@ def test_runs_are_skipped_for_chains_longer_than_forty_values():
     long_chain = pd.Chain(values=[9.0] * 60, position=100.0, span_px=(0.0, 1000.0))
     summary = pd.axis_summary({"x": [long_chain], "y": []})
     assert summary["x"]["chains"][0]["values"] == [9.0] * 60
+
+
+# --- Part B: the floor-plan box for a page with several drawings ------------------------
+
+def _two_drawings_one_labelled():
+    left = [ln("4.00", 150, 200), ln("3.00", 260, 200), ln("1.50", 350, 200),
+            ln("2.00", 60, 300, w=20, h=60), ln("3.50", 60, 400, w=20, h=60),
+            ln("ห้องนอน 1", 200, 300, w=100), ln("ห้องน้ำ", 300, 400, w=100)]
+    right = [ln("1.30", 820, 200), ln("7.00", 880, 200), ln("1.30", 940, 200),
+             ln("9.50", 800, 500, w=20, h=60)]
+    return left + right
+
+
+def test_floor_plan_bbox_covers_the_labelled_cluster_only():
+    x0, y0, x1, y1 = pd.floor_plan_bbox(_two_drawings_one_labelled(), W, H)
+    # Dims span x 50..370, y 190..430; padded by 6% of the image (60 px across, 48 px down), clipped to the page.
+    assert x0 == pytest.approx(0)
+    assert x1 == pytest.approx(430)
+    assert y0 == pytest.approx(142)
+    assert y1 == pytest.approx(478)
+    assert x1 < 780  # the right-hand drawing is outside the box
+
+
+def test_floor_plan_bbox_is_none_for_one_drawing():
+    assert pd.floor_plan_bbox(synthetic_plan(), W, H) is None
+
+
+def test_floor_plan_bbox_is_none_without_a_clear_split():
+    left = [ln("4.00", 150, 200), ln("3.00", 260, 200), ln("1.50", 350, 200),
+            ln("2.00", 60, 300, w=20, h=60), ln("3.50", 60, 400, w=20, h=60)]
+    right_vertical_only = [ln("9.50", 820, 300, w=20, h=60), ln("8.20", 820, 420, w=20, h=60)]
+    assert pd.floor_plan_bbox(left + right_vertical_only, W, H) is None
+    assert pd.floor_plan_bbox([], W, H) is None

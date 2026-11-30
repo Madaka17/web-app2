@@ -5,6 +5,7 @@ Run: cd ml && PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest -q test_
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -127,8 +128,41 @@ def test_offline_prints_segments_totals_and_labels_without_calling_a_model(capsy
     plan.write_bytes(b"not really a jpeg")
     ev.run_offline([("x", plan)], ocr=fake_ocr)
     out = capsys.readouterr().out
-    assert "== x: 14 OCR lines, 8 dimension numbers" in out
+    assert re.search(r"== x: 14 OCR lines, 8 dimension numbers, OCR [0-9]+.[0-9]+ s", out)
     assert "x (left to right): total 8.0  outer 11.0  segments 1.50 | 4.00 | 4.00 | 1.50" in out
     assert "chain 1 at 60.0: 8.00  (sum 8.00)" in out
     assert "labels kept 2, dropped 1" in out
     assert "hint: " in out
+    assert re.search(r"OCR [0-9]+\.[0-9]+ s", out)
+    assert "crop: none" in out  # the synthetic plan is one drawing
+
+
+# --- --make-uploads: the same bytes the new browser sends -------------------------------
+
+def _one_page_pdf(path, w_pt, h_pt):
+    from PIL import Image, ImageDraw
+    page = Image.new("RGB", (w_pt, h_pt), (255, 255, 255))
+    ImageDraw.Draw(page).rectangle((w_pt // 4, h_pt // 4, w_pt // 2, h_pt // 2), outline=(0, 0, 0), width=4)
+    page.save(path, "PDF", resolution=72.0)
+
+
+def test_make_uploads_renders_at_scale_3_as_a_jpeg_under_3200(tmp_path):
+    from PIL import Image
+    _one_page_pdf(tmp_path / "small.pdf", 400, 600)
+    out = ev.make_uploads(tmp_path, tmp_path / "out", pages={"small": 0})
+    assert [p.name for p in out] == ["upload_small.jpg"]
+    with Image.open(out[0]) as im:
+        assert im.format == "JPEG"
+        assert im.size == (1200, 1800)  # 3.0 x the 400 x 600 pt page, under the 3200 px edge
+
+
+def test_make_uploads_caps_the_long_edge_at_3200_on_a_large_page(tmp_path):
+    from PIL import Image
+    _one_page_pdf(tmp_path / "big.pdf", 2000, 1500)
+    (out,) = ev.make_uploads(tmp_path, tmp_path / "out", pages={"big": 0})
+    with Image.open(out) as im:
+        assert im.size == (3200, 2400)
+
+
+def test_make_uploads_defaults_match_the_real_plan_pages():
+    assert ev.MAKE_UPLOAD_PAGES == {"qry533": 10, "e72gbs": 10, "yeds9c": 10, "juad4t": 10}

@@ -566,9 +566,54 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 The plan reader can also read the plan's printed text with OCR and give the
 readings to the vision AI as hints. The OCR pass is optional.
 
-**Status: off by default since 2026-11-30.** OCR hints run only when the API starts
-with `PLAN_OCR_HINTS=1`. A test on 4 real house plans did not show a gain (see
-[Real plans](#real-plans)). The code stays in place for future work.
+**Status: on by default since 2026-12-01.** OCR hints run unless the API starts with
+`PLAN_OCR_HINTS=0`. Any other value, or unset, leaves OCR on. If the OCR model is missing,
+reads use the AI only. The 2026-12 live test on 4 real plans is in
+[Full-resolution OCR and floor-plan crop (2026-12)](#full-resolution-ocr-and-floor-plan-crop-2026-12).
+Earlier results (2026-11-30 and the dimension-line work) are kept below as history.
+
+### Full-resolution OCR and floor-plan crop (2026-12)
+
+**Pipeline**
+1. The browser uploads the plan at 3,200 px.
+2. The vision AI gets a 1,600 px copy of the upload.
+3. OCR reads the full-resolution upload (max_side 3600, about 2 s per page).
+4. The dimension chains and labels from OCR go into the prompt as hints (`plan_dims.py`).
+5. A page with two drawings, such as a floor plan beside a roof plan, is cropped to the floor-plan drawing before the AI read.
+
+**Live test** (4 DPT plans, 2 runs × 2 modes = 16 tokenme calls, on 2026-12-01). The truth
+is room sizes read by hand from the drawings, accurate to about ±5%. Rooms are split into
+indoor and outdoor (carport, porch, laundry). Uploads were 3,200 px. The AI got a 1,600 px
+copy, and OCR read the full image.
+
+| plan | total err % ai → ai+dims | indoor err % | median room err % |
+|---|---|---|---|
+| บ้านห่วงใยไทยประชาสุขใจ 1 | 7.6 → 3.6 | 21.1 → 34.0 | 34.1 → 30.4 |
+| บ้านห่วงใยไทยประชาสุขใจ 2 | 14.1 → 3.8 | 65.7 → 17.3 | 51.0 → 25.0 |
+| บ้านครอบครัวไทยร่วมสมัย (2 นอน; floor+roof page, cropped) | 48.4 → 13.7 | 93.0 → 16.5 | 42.1 → 35.0 |
+| บ้านครอบครัวไทยร่วมสมัย 4 ชั้น 1 | 23.8 → 25.6 | 5.0 → 4.5 | 43.8 → 8.7 |
+| **all** | **23.5 → 11.7** | **46.2 → 18.1** | **42.0 → 26.1** |
+
+Run-to-run spread of total error: AI 1.4 points, AI+dims 2.8 points.
+
+**Reading**
+- The agreed rule was: total and room-size errors fall, and no plan gets much worse. In aggregate it passed. Total and room errors fell overall.
+- Plan 4's total error rose by 1.8 points (23.8 → 25.6).
+- Plan 1's indoor error rose from 21.1 to 34.0 while its total and room errors fell.
+
+**Caveats**
+- Only 4 plans were tested, with 2 runs each.
+- The indoor metric classifies rooms by keyword and is rough.
+- The AI-only baseline moved a lot compared with the previous run (for example, plan 3 went from 8.1 to 48.4), because the image pipeline changed. Run-to-run variance in the AI is therefore real.
+- The truth is hand-read, accurate to about ±5%.
+
+**Cache.** The default path's cache key is now `:ocr` (it was `:no-ocr`). Old `:no-ocr` entries were made with OCR off, which is what `PLAN_OCR_HINTS=0` gives now, so they stay correct and are never served for default reads. `CACHE_VERSION` is now 7: the earlier default-on code also cached reads whose OCR fell back (model missing, timed out, busy, error) under `:ocr`. The bump drops those.
+
+A read is cached only if OCR did its job, or OCR is off. With OCR on, a read whose `sources.ocr` is not `ok` is returned to the caller but not stored, so it is retried on the next submit. This keeps a fresh machine, where the model may still be downloading, from pinning AI-only reads.
+
+**Images sent to the model.** Even with `PLAN_OCR_HINTS=0`, the AI image is now the server's 1,600 px copy of the 3,200 px upload, not the browser's own 1,600 px JPEG. The two have the same content, and the prompt is byte-identical. The browser's copy is no longer sent. Input that does not decode, or is over 40 megapixels, is refused as `bad_image` and is never forwarded.
+
+**Crop quality.** A floor-plan crop whose long edge is at most 1,600 px is sent at JPEG quality 95 and is not re-encoded. A larger crop is downscaled and re-encoded at quality 85, like any upload.
 
 ### Setup
 
@@ -581,23 +626,21 @@ Install the OCR dependencies (onnxruntime, opencv, and the rest of the ml requir
 pip install -r ml/requirements.txt
 ```
 
-The model is fetched only when `PLAN_OCR_HINTS=1`. Then `npm run dev` downloads it once
-when the ml venv exists and the model is missing, and `deploy/start-public.cmd` does the
-same before it starts the API. It lands in `ml/models/ocr/` (gitignored). If the download fails (offline, for
+Auto-fetch is on by default. `npm run dev` downloads the model once when the ml venv exists
+and the model is missing, and `deploy/start-public.cmd` does the same before it starts the
+API. It lands in `ml/models/ocr/` (gitignored). If the download fails (offline, for
 example), the app still starts and the reader works exactly as before (AI only). To
 fetch it by hand, run `python fetch_ocr.py` from `ml/`.
 
-Set `PLAN_OCR_AUTOFETCH=0` to turn off the automatic download in both places.
-
-The auto-fetch in `npm run dev` and `deploy/start-public.cmd` reads only the real process
-environment, not `ml/.env` or the repo-root `.env`. If you set `PLAN_OCR_HINTS=1` only in
-`.env`, the API turns OCR on but the model is not downloaded, so run `python fetch_ocr.py`
-from `ml/` once.
+To turn off the download and OCR, set `PLAN_OCR_HINTS=0`. To turn off only the automatic
+download and keep OCR on, set `PLAN_OCR_AUTOFETCH=0`. The auto-fetch reads only the real
+process environment, not `ml/.env` or the repo-root `.env`. So if `PLAN_OCR_HINTS=0` is set
+only in `.env`, the API turns OCR off but the model is still downloaded (harmless).
 
 When the API starts it logs exactly one line saying whether OCR is on:
 
 ```
-INFO plan OCR disabled (set PLAN_OCR_HINTS=1 to enable)
+INFO plan OCR disabled (PLAN_OCR_HINTS=0)
 INFO plan OCR ready (OpenThai 2.1, <dir>)
 WARNING plan OCR unavailable: model missing; floor-plan reads use the AI only. Run: python fetch_ocr.py
 ```
@@ -618,12 +661,12 @@ The reason is either `model missing` or `onnxruntime not installed`.
 
 The response gains `sources` = {floor_sizes: ocr|ai, ocr_lines, ocr:
 ok|disabled|unavailable|error|timeout|busy, floor_override}. `disabled` means
-`PLAN_OCR_HINTS` is not `1`: no OCR ran, no hints were sent and no override was made. `floor_override` lists each
+`PLAN_OCR_HINTS` is `0`: no OCR ran, no hints were sent and no override was made. `floor_override` lists each
 applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
 `floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
 Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
 as `{skipped: "rooms_without_floor"}`. It is `[]` when nothing happened. The
-cache version is 4, and the OCR flag is part of the cache key, so OCR-on and
+cache version is 7, and the OCR flag is part of the cache key, so OCR-on and
 OCR-off reads of the same image never share an entry. Reads cached under older
 versions are dropped. OCR
 text is sent only inside the existing tokenme request.
@@ -634,7 +677,7 @@ dimension was not read, and floor 2 was ambiguous with a floor-1 room dimension.
 The main contribution of OCR is therefore the text hints in the prompt, and their
 value is not yet measured.
 
-### Read rates on synthetic plans
+### Read rates on synthetic plans (superseded)
 
 Measured with `make_test_plans.py` and `eval_plan_ocr.py --n 40` (320 images), after
 room labels were fitted inside their rooms (smaller font down to 10 px, or a second
@@ -676,7 +719,7 @@ on degraded 14 px plans are smaller
   fitting, the vertical 22 px variant had 35 colliding labels at n=20 (26 of 40 plans
   at seeds 0-39) and a clean room-dim read of 67.3%; now it is 0 and 95.0%.
 
-### Live comparison
+### Live comparison (superseded)
 
 `eval_plan_ocr.py --live 2`: 2 synthetic plans, 4 tokenme calls, run on
 2026-11-29. AI-only and AI+OCR were both exact (0.00% area error, all rooms
@@ -687,7 +730,7 @@ This test cannot show an OCR benefit. The synthetic plans print every room's
 unproven. It is expected on plans where the AI misjudges sizes (the reason for
 the existing scale-up), but that is untested. Real plans have not been tested.
 
-### Live check on plans without per-room dims
+### Live check on plans without per-room dims (superseded)
 
 `eval_plan_ocr.py --live-hard 5`, run on 2026-11-29: 10 real tokenme calls, about
 $0.20. The plans are synthetic, with room names and the floor's overall dims but
@@ -712,7 +755,9 @@ read the printed overall dims correctly, so the likely source of any gain is the
 text hints in the prompt. The sample is small (5 plans, 25 rooms), and the AI's own
 run-to-run variance was not measured, so part of the difference may be noise.
 
-### Real plans
+### Real plans (superseded)
+
+Superseded by the 2026-12 full-resolution test above. Its findings are kept as history.
 
 Tested on 2026-11-30 with 4 real house plans from the Department of Public Works and
 Town and Country Planning (แบบบ้านเพื่อประชาชน). Ground-floor page of each, uploaded the
@@ -749,14 +794,16 @@ repo because no licence is stated.
 passes OCR in explicitly. Its `--live` and `--live-hard` modes therefore keep
 measuring OCR.
 
-### Dimension lines and title-block filter (2026-12)
+### Dimension lines and title-block filter (2026-12) (superseded)
+
+Its live test is superseded by [Full-resolution OCR and floor-plan crop (2026-12)](#full-resolution-ocr-and-floor-plan-crop-2026-12). Its offline notes are still accurate.
 
 **What it does**
 - `plan_dims.py` reads the single numbers on dimension lines (`d.dd`) and groups them into chains per axis, splitting a chain at large gaps.
 - When the page holds two drawings, such as a floor plan beside a roof plan, it picks the drawing that contains the room labels.
 - It drops title-block and sheet-note text, keeping only text inside the drawing area.
 - It sends every chain to the AI, up to 4 per axis.
-- The feature is still behind `PLAN_OCR_HINTS=1` and stays off by default.
+- At the time it was behind `PLAN_OCR_HINTS=1` and off by default. It is now on by default (see above).
 
 **Offline reading quality** (OCR on the same 1600 px JPEG the browser uploads)
 - x axes mostly right: qry533 `1.50|4.00|4.00|1.50`, e72gbs `4.00|4.00|1.50|0.50`, yeds9c `4.00|3.00`, juad4t `5.00|3.50` + `2.30|2.70`.
@@ -779,7 +826,7 @@ Run-to-run spread of total error: AI-only 4.1 points, AI+dims 1.4.
 
 Reading:
 - Overall better on every summary metric.
-- Not good enough to enable. The 2-bedroom plan (floor plan and roof plan on one page) got worse on all three measures (median room error 22.9 → 42.7), so the agreed rule of "no plan much worse" fails. OCR stays off.
+- Not good enough to enable at the time. The 2-bedroom plan (floor plan and roof plan on one page) got worse on all three measures (median room error 22.9 → 42.7), so the agreed rule of "no plan much worse" failed. (Superseded: the two-drawing crop and full-resolution OCR fixed this, and OCR is now on by default.)
 - The indoor metric classifies the AI's room names by keyword, so it is rough. For example, it gives 75.7% for AI-only on plan 1.
 - Sample size is 4 plans with 2 runs each.
 

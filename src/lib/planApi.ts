@@ -4,7 +4,12 @@
 import type { Plan, RoomType } from "./buildCost";
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
-const LONG_EDGE = 1600;
+// Full-resolution upload for OCR. The AI copy is made on the server from this image.
+const LONG_EDGE = 3200;
+const FLOOR_EDGE = 1600;
+const EDGE_STEP = 400;
+// The API rejects images over 8 MB; keep a margin below that.
+const SOFT_LIMIT_BYTES = 7.5 * 1024 * 1024;
 const POLL_MS = 3000;
 const GIVE_UP_MS = 240_000;
 
@@ -22,12 +27,25 @@ export interface FloorOverrideSkipped {
   skipped: string;
 }
 
+/** The dimension-line chains the AI was given (present only when OCR ran). */
+export interface PlanDimsSource {
+  x_segments: number[];
+  y_segments: number[];
+  x_total: number | null;
+  y_total: number | null;
+  labels_kept: number;
+  labels_dropped: number;
+}
+
 /** How the read was produced. Optional: older APIs and cached reads omit it. */
 export interface PlanSources {
   floor_sizes: "ocr" | "ai";
   ocr_lines: number;
   ocr: "ok" | "disabled" | "unavailable" | "error" | "timeout" | "busy";
   floor_override?: Array<FloorOverride | FloorOverrideSkipped>;
+  /** The floor-plan box the AI read was cropped to (a page with several drawings). */
+  crop?: { bbox: [number, number, number, number]; reason: string };
+  dims?: PlanDimsSource;
 }
 
 export interface ReadPlan extends Plan {
@@ -50,24 +68,57 @@ export class PlanReadError extends Error {
   }
 }
 
-/** JPEG, long edge at most 1600 px, as base64 without the data: prefix. */
+/** Scale that brings the long edge to at most longEdge; never enlarges. */
+export function uploadScale(w: number, h: number, longEdge: number = LONG_EDGE): number {
+  return Math.min(1, longEdge / Math.max(w, h));
+}
+
+/**
+ * Encodings to try in order, stopping at the first under SOFT_LIMIT_BYTES: q0.85 at the
+ * full edge, then q0.75 at the same edge, then q0.75 with the long edge reduced by
+ * EDGE_STEP down to FLOOR_EDGE. An image smaller than the start edge is never enlarged.
+ */
+export function uploadAttempts(w: number, h: number): Array<{ edge: number; quality: number }> {
+  const start = Math.min(LONG_EDGE, Math.max(w, h));
+  const out = [{ edge: start, quality: 0.85 }, { edge: start, quality: 0.75 }];
+  for (let edge = start - EDGE_STEP; edge >= FLOOR_EDGE; edge -= EDGE_STEP) {
+    out.push({ edge, quality: 0.75 });
+  }
+  return out;
+}
+
+/** JPEG bytes for a base64 payload of the given length (without the data: prefix). */
+function base64Bytes(b64: string): number {
+  return Math.floor((b64.length * 3) / 4);
+}
+
+/** JPEG, white background, base64 without the data: prefix; see uploadAttempts. */
 export async function downscale(file: File): Promise<{ image: string; mime: string }> {
   const bitmap = await createImageBitmap(file).catch(() => {
     throw new PlanReadError("bad_image");
   });
-  const scale = Math.min(1, LONG_EDGE / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new PlanReadError("bad_image");
-  // White under transparent PNG plans, which JPEG would otherwise turn black.
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  const url = canvas.toDataURL("image/jpeg", 0.85);
-  return { image: url.slice(url.indexOf(",") + 1), mime: "image/jpeg" };
+  const { width, height } = bitmap;
+  let image = "";
+  try {
+    for (const { edge, quality } of uploadAttempts(width, height)) {
+      const scale = uploadScale(width, height, edge);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new PlanReadError("bad_image");
+      // White under transparent PNG plans, which JPEG would otherwise turn black.
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const url = canvas.toDataURL("image/jpeg", quality);
+      image = url.slice(url.indexOf(",") + 1);
+      if (base64Bytes(image) <= SOFT_LIMIT_BYTES) break;
+    }
+  } finally {
+    bitmap.close();
+  }
+  return { image, mime: "image/jpeg" };
 }
 
 async function call(path: string, init: RequestInit): Promise<{ status: string; job_id?: string; result?: ReadPlan; code?: string }> {

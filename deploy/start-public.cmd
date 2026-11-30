@@ -10,8 +10,8 @@ if errorlevel 1 (
   exit /b 1
 )
 
-REM Floor-plan OCR model: only when PLAN_OCR_HINTS=1 (off by default). Downloads it once if missing; continues if the download fails.
-if "%PLAN_OCR_HINTS%"=="1" if not exist "ml\models\ocr\OpenThai2.1-OCR-Text\det.onnx" (
+REM Floor-plan OCR model: on by default; skipped only when PLAN_OCR_HINTS=0. Downloads it once if missing; continues if the download fails.
+if not "%PLAN_OCR_HINTS%"=="0" if not exist "ml\models\ocr\OpenThai2.1-OCR-Text\det.onnx" (
   echo Downloading the floor-plan OCR model once...
   pushd ml
   set PYTHONIOENCODING=utf-8
