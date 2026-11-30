@@ -127,6 +127,8 @@ def test_offline_prints_segments_totals_and_labels_without_calling_a_model(capsy
     plan.write_bytes(b"not really a jpeg")
     ev.run_offline([("x", plan)], ocr=fake_ocr)
     out = capsys.readouterr().out
-    assert "x" in out
-    assert "1.50 | 4.00 | 4.00 | 1.50" in out
-    assert "kept 2" in out and "dropped 1" in out
+    assert "== x: 14 OCR lines, 8 dimension numbers" in out
+    assert "x (left to right): total 8.0  outer 11.0  segments 1.50 | 4.00 | 4.00 | 1.50" in out
+    assert "chain 1 at 60.0: 8.00  (sum 8.00)" in out
+    assert "labels kept 2, dropped 1" in out
+    assert "hint: " in out

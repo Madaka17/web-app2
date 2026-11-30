@@ -134,6 +134,8 @@ def _write(out: Path, results: list[dict]) -> None:
 def run_live(plans: list[tuple[str, bytes]], truths: dict, runs: int, out: Path,
              reader=pr.read_plan, ocr=plan_ocr.read_lines) -> list[dict]:
     """Paid reads. truths maps plan name to its rooms. Returns the result rows."""
+    # The budget counts every plan given, including plans with no truth entry, which are skipped
+    # below. That is conservative: it can refuse a run that would have cost less.
     check_budget(len(plans), runs)
     pr.load_env()
     if not os.environ.get("TOKENME_API_KEY", "").strip():

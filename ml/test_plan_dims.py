@@ -183,10 +183,17 @@ def test_axis_summary_carries_every_chain_outer_to_inner():
     assert y[0]["values"] == [1.1, 4.3, 4.0] and y[0]["sum"] == 9.4
 
 
-def test_chains_per_axis_are_capped_at_four():
-    lines = [ln(f"{1 + i % 3}.00", 100 + i * 60, 100 + (i // 6) * 150) for i in range(12)]
-    summary = pd.axis_summary(pd.chains(pd.dimension_numbers(lines)), ref=(400, 500))
-    assert len(summary["x"]["chains"]) <= 4
+def test_chains_per_axis_are_capped_at_four_longest_outermost_first():
+    # Six x-chains of 9.0s (no total can match them, so no sub-runs are added). Each chain has
+    # a distinct span, so the kept set is exact: the four longest are lengths 5, 4, 3 and 2.
+    # The length-1 chain and the shorter length-2 chain (span 20 < 25) are dropped.
+    def chain(n, pos, span):
+        return pd.Chain(values=[9.0] * n, position=pos, span_px=(0.0, span))
+    chain_map = {"x": [chain(1, 100, 10), chain(2, 200, 20), chain(5, 300, 50),
+                       chain(2, 400, 25), chain(3, 500, 30), chain(4, 600, 40)], "y": []}
+    kept = pd.axis_summary(chain_map, ref=(0, 0))["x"]["chains"]
+    assert [c["position"] for c in kept] == [600.0, 500.0, 400.0, 300.0]  # outermost first
+    assert [len(c["values"]) for c in kept] == [4, 3, 2, 5]
 
 
 def test_gap_rule_splits_a_row_with_a_far_outlier():
@@ -247,3 +254,70 @@ def test_a_vertical_only_group_beside_horizontal_numbers_is_not_a_second_drawing
              ln("1.50", 800, 100), ln("4.00", 860, 100), ln("3.00", 920, 100)]
     dims = pd.dimension_numbers(lines)
     assert pd.floor_plan_dims(lines, dims, W, H) == dims
+
+
+# --- review fixes: malformed lines never raise ---
+
+NAN = float("nan")
+
+
+def test_boxless_empty_and_nonfinite_boxes_are_skipped_not_raised():
+    bad = [
+        {"text": "9.99", "confidence": 0.95},                                  # no box key
+        {"text": "9.99", "confidence": 0.95, "box": []},                       # empty box
+        {"text": "9.99", "confidence": 0.95, "box": [[NAN, 0], [1, 0], [1, 1], [0, 1]]},
+        {"text": "ห้องนอน", "confidence": 0.95},                                # Thai label, no box
+        {"text": "ห้องนอน", "confidence": 0.95, "box": [[NAN, 0], [1, 0], [1, 1], [0, 1]]},
+        {"text": "1.50", "confidence": None, "box": [[0, 0], [1, 0], [1, 1], [0, 1]]},
+    ]
+    good = [ln("1.50", 150, 100), ln("4.00", 260, 100), ln("ห้องนอน 1", 300, 130, w=100)]
+    lines = bad + good
+    dims = pd.dimension_numbers(lines)
+    assert sorted(d.value for d in dims) == [1.5, 4.0]
+    area = pd.drawing_area(lines, dims, W, H)
+    kept, dropped = pd.split_labels(lines, area)
+    assert [k["text"] for k in kept] == ["ห้องนอน 1"]
+    text = pd.dims_hint_text(pd.axis_summary(pd.chains(dims)), kept)
+    assert "1.50 | 4.00" in text
+
+
+def test_empty_input_and_a_single_number_do_not_raise():
+    assert pd.dimension_numbers([]) == []
+    assert pd.chains([]) == {"x": [], "y": []}
+    assert pd.split_labels([], (0, 0, W, H)) == ([], 0)
+    assert pd.dims_hint_text(pd.axis_summary(pd.chains([])), []) == ""
+    one = [ln("4.00", 260, 100)]
+    dims = pd.dimension_numbers(one)
+    assert pd.drawing_area(one, dims, W, H) == (0, 0, W, H)
+    summary = pd.axis_summary(pd.chains(dims))
+    assert summary["x"]["chains"][0]["values"] == [4.0]
+    assert summary["y"]["chains"] == []
+
+
+def test_all_numbers_in_one_row_form_one_chain_and_no_column():
+    row = [ln(f"{v:.2f}", 100 + i * 60, 100) for i, v in enumerate([1.5, 4.0, 4.0, 4.0, 1.5])]
+    dims = pd.dimension_numbers(row)
+    chain_map = pd.chains(dims)
+    assert [c.values for c in chain_map["x"]] == [[1.5, 4.0, 4.0, 4.0, 1.5]]
+    assert chain_map["y"] == []
+    assert pd.axis_summary(chain_map)["y"]["chains"] == []
+
+
+def test_axis_text_is_empty_when_no_chain_is_kept():
+    summary = {"x": {"segments": [], "total": 8.0, "outer": None, "chains": []},
+               "y": {"segments": [], "total": None, "outer": None, "chains": []}}
+    assert pd._axis_text("label", [], 8.0) == ""
+    assert "label:" not in pd.dims_hint_text(summary, [])
+
+
+def test_labels_are_capped_at_forty_characters():
+    long = "ห้องนอน" + "ก" * 60
+    kept, _ = pd.split_labels([ln(long, 300, 200, w=100)], (0, 0, W, H))
+    assert len(kept) == 1 and len(kept[0]["text"]) <= 40
+
+
+def test_runs_are_skipped_for_chains_longer_than_forty_values():
+    # A long chain must not make the axis build O(n^2) runs. It still reports its own values.
+    long_chain = pd.Chain(values=[9.0] * 60, position=100.0, span_px=(0.0, 1000.0))
+    summary = pd.axis_summary({"x": [long_chain], "y": []})
+    assert summary["x"]["chains"][0]["values"] == [9.0] * 60

@@ -495,11 +495,13 @@ def _mark_timed_out(future) -> None:
 
 def _image_size(image: bytes, lines: list[dict]) -> tuple[float, float]:
     """Pixel size of the plan. If the bytes do not decode, the extent of the OCR boxes stands in."""
+    if not lines:
+        return 0.0, 0.0
     try:
         with Image.open(io.BytesIO(image)) as im:
             return float(im.width), float(im.height)
     except Exception:
-        pts = [p for ln in lines for p in ln.get("box", [])]
+        pts = [p for ln in pd.usable_lines(lines) for p in ln["box"]]
         if not pts:
             return 0.0, 0.0
         return max(p[0] for p in pts), max(p[1] for p in pts)
@@ -585,7 +587,11 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     paragraph = ""
     dims_info = None
     if hints is not None:
-        paragraph, dims_info = ocr_paragraph(image, lines, hints)
+        try:
+            paragraph, dims_info = ocr_paragraph(image, lines, hints)
+        except Exception as e:  # the dims hint is optional: the AI read still goes ahead without it
+            log.warning("plan dims hint failed; reading without it: %s", e)
+            paragraph, dims_info, ocr_status = "", None, "error"
     prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
     b64 = base64.b64encode(image).decode()
     body = json.dumps({

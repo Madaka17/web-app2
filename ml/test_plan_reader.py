@@ -1114,7 +1114,8 @@ def test_read_plan_with_one_dim_keeps_the_ocr_hint_text():
              boxed("ห้องนอน 1", 300, 300)]
     result, call = _read_ocr(lambda image: lines, IN_RANGE)
     text = _sent_prompt(call)
-    assert text == pr.PROMPT + "\n\n" + hint_text({**ocr_hints(lines), "labels": [{"text": "ห้องนอน 1", "confidence": 0.95}]})
+    expected_labels = [{"text": "ห้องนอน 1", "confidence": 0.95}]
+    assert text == pr.PROMPT + "\n\n" + hint_text({**ocr_hints(lines), "labels": expected_labels})
     assert "เส้นบอกระยะ" not in text
     assert result["sources"]["dims"]["x_segments"] == [1.5]  # a lone number is a chain of one
 
@@ -1140,3 +1141,30 @@ def test_ocr_off_result_has_no_dims_source():
 
 def test_cache_version_is_5_for_the_dimension_prompt():
     assert pr.CACHE_VERSION == 5
+
+
+def test_read_plan_survives_malformed_ocr_boxes():
+    nan = float("nan")
+    lines = [{"text": "1.50", "confidence": 0.95},
+             {"text": "4.00", "confidence": 0.95, "box": []},
+             {"text": "4.00", "confidence": 0.95, "box": [[nan, 0], [1, 0], [1, 1], [0, 1]]},
+             boxed("1.50", 150, 100), boxed("ห้องนอน 1", 300, 130)]
+    result, call = _read_ocr(lambda image: lines, IN_RANGE)
+    assert result["sources"]["ocr"] == "ok"
+    assert result["sources"]["dims"]["x_segments"] == [1.5]
+
+
+def test_read_plan_with_no_usable_lines_still_reads():
+    result, call = _read_ocr(lambda image: [{"text": "1.50", "confidence": 0.95}], IN_RANGE)
+    assert result["sources"]["ocr"] == "ok"
+    assert _sent_prompt(call) == pr.PROMPT
+
+
+def test_a_failing_dims_hint_falls_back_to_the_plain_prompt():
+    with mock.patch.object(pr, "ocr_paragraph", side_effect=ValueError("boom")), \
+            mock.patch.object(pr.log, "warning") as warn:
+        result, call = _read_ocr(lambda image: dim_plan(), IN_RANGE)
+    assert _sent_prompt(call) == pr.PROMPT
+    assert result["sources"]["ocr"] == "error"
+    assert "dims" not in result["sources"]
+    assert warn.call_count == 1

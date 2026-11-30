@@ -16,6 +16,7 @@ Words used below:
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -29,6 +30,8 @@ CLUSTER_GAP_FRAC = 0.10  # an x gap wider than this share of the image width may
 TOTAL_TOL = 0.02       # a total matches a run of values within 2%
 LABEL_CONF = 0.80
 LABEL_MAX = 30
+LABEL_MAX_CHARS = 40
+RUN_MAX_VALUES = 40   # longer chains skip the run search, which is O(n^2)
 MAX_CHAINS = 4         # per axis
 DIMS_MAX_CHARS = 1200
 DIMS_INSTRUCTION = "ใช้ระยะเหล่านี้กำหนดความกว้าง/ยาวของห้องตามเส้นกริด ห้องหนึ่งอาจกินหลายช่อง"
@@ -79,11 +82,35 @@ def _median(xs: list[float]) -> float:
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
+def _box_ok(box) -> bool:
+    """True for a box of at least four points, each with finite x and y."""
+    if not isinstance(box, (list, tuple)) or len(box) < 4:
+        return False
+    try:
+        return all(math.isfinite(float(p[0])) and math.isfinite(float(p[1])) for p in box)
+    except (TypeError, ValueError, IndexError):
+        return False
+
+
+def _conf(ln: dict) -> float:
+    """The line's confidence, or -1 when it is missing or not a number."""
+    try:
+        value = float(ln.get("confidence", 0.0))
+    except (TypeError, ValueError):
+        return -1.0
+    return value if math.isfinite(value) else -1.0
+
+
+def usable_lines(lines) -> list[dict]:
+    """The lines that are dicts with a valid box. Anything else is skipped, never raised on."""
+    return [ln for ln in (lines or []) if isinstance(ln, dict) and _box_ok(ln.get("box"))]
+
+
 def dimension_numbers(lines: list[dict]) -> list[Dim]:
     """Lines that read as a dimension number (d.dd, 0.30 to 40.00 m) at confidence >= DIM_CONF."""
     out = []
-    for ln in lines:
-        if float(ln.get("confidence", 0.0)) < DIM_CONF:
+    for ln in usable_lines(lines):
+        if _conf(ln) < DIM_CONF:
             continue
         text = _normalise(ln.get("text", ""))
         if not _DIM_RE.match(text):
@@ -138,9 +165,9 @@ def floor_plan_dims(lines: list[dict], dims: list[Dim], img_w: float, img_h: flo
 def _label_centres(lines: list[dict]) -> list[tuple[float, float]]:
     """Centres of the room-label candidates: Thai, confident, not a sheet note."""
     out = []
-    for ln in lines:
+    for ln in usable_lines(lines):
         text = " ".join(str(ln.get("text", "")).split())
-        if float(ln.get("confidence", 0.0)) < LABEL_CONF or not _THAI_RE.search(text) or _is_note(text):
+        if _conf(ln) < LABEL_CONF or not _THAI_RE.search(text) or _is_note(text):
             continue
         cx, cy, _, _ = _box_stats(ln["box"])
         out.append((cx, cy))
@@ -255,6 +282,8 @@ def _axis(cs: list[Chain], ref: float | None) -> dict:
     runs = []  # (chain, i, j, sum)
     for c in cs:
         vs = c.values
+        if len(vs) > RUN_MAX_VALUES:
+            continue
         for i in range(len(vs)):
             for j in range(i + 2, len(vs) + 1):
                 runs.append((c, i, j, sum(vs[i:j])))
@@ -317,14 +346,15 @@ def split_labels(lines: list[dict], area: tuple) -> tuple[list[dict], int]:
     """
     x0, y0, x1, y1 = area
     kept, seen, dropped = [], set(), 0
-    for ln in lines:
+    for ln in usable_lines(lines):
         text = " ".join(str(ln.get("text", "")).split())
-        if float(ln.get("confidence", 0.0)) < LABEL_CONF or not _THAI_RE.search(text):
+        if _conf(ln) < LABEL_CONF or not _THAI_RE.search(text):
             continue
         cx, cy, _, _ = _box_stats(ln["box"])
         if not (x0 <= cx <= x1 and y0 <= cy <= y1) or _is_note(text):
             dropped += 1
             continue
+        text = text[:LABEL_MAX_CHARS].rstrip()
         if text in seen or len(kept) >= LABEL_MAX:
             continue
         seen.add(text)
@@ -337,7 +367,7 @@ def _chain_text(n: int, c: dict) -> str:
 
 
 def _axis_text(label: str, chains_kept: list[dict], total) -> str:
-    if not chains_kept and total is None:
+    if not chains_kept:
         return ""
     text = f"{label}: " + "; ".join(_chain_text(i + 1, c) for i, c in enumerate(chains_kept))
     if total is not None:
