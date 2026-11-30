@@ -66,9 +66,26 @@ ROOM_TYPES = ("living", "bedroom", "kitchen", "bathroom", "other")
 SCALE_BELOW = 0.7
 SCALE_TO = 0.85
 
+
+def _env_seconds(name: str, default: float) -> float:
+    """A positive number of seconds from the environment; default when unset, blank or invalid."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value) and value > 0:
+        return value
+    log.warning("%s=%r is not a positive number of seconds; using %s", name, raw, default)
+    return default
+
+
 # OCR hints. OCR runs before the model call. Past OCR_BUDGET_S the read goes on
 # without hints; the OCR thread is not cancelled and its result is discarded.
-OCR_BUDGET_S = 6.0
+# Pi CPUs need ~10-15 s per plan, so the Pi sets PLAN_OCR_BUDGET_S (e.g. 25).
+OCR_BUDGET_S = _env_seconds("PLAN_OCR_BUDGET_S", 6.0)
 # OCR reads the full upload; read_lines downscales to this long edge itself.
 OCR_MAX_SIDE = 3600
 # The AI copy: the browser used to send 1600 px JPEG q85, so the model input stays the same.
@@ -657,7 +674,8 @@ def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str, list[dict]]:
                 _ocr_warned = True
                 log.warning("plan OCR unavailable; reading with AI only")
             return empty, "unavailable", []
-        ocr = functools.partial(plan_ocr.read_lines, max_side=OCR_MAX_SIDE)
+        ocr = functools.partial(plan_ocr.read_lines, max_side=OCR_MAX_SIDE,
+                                timeout_s=max(OCR_BUDGET_S - 1.0, 1.0))
     future = _submit_ocr(image, ocr)
     if future is None:
         log.warning("plan OCR still running from a timed-out read; reading with AI only")

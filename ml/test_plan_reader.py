@@ -12,6 +12,7 @@ import copy
 import http.client
 import io
 import json
+import logging
 import math
 import shutil
 import tempfile
@@ -750,6 +751,35 @@ def test_ocr_budget_is_six_seconds():
     assert pr.OCR_BUDGET_S == 6.0
 
 
+@pytest.mark.parametrize("raw, expected", [
+    (None, 6.0), ("", 6.0), ("   ", 6.0), ("25", 25.0), ("0.5", 0.5),
+    ("abc", 6.0), ("0", 6.0), ("-3", 6.0), ("nan", 6.0), ("inf", 6.0),
+])
+def test_env_seconds_reads_a_positive_number_or_falls_back(monkeypatch, raw, expected):
+    name = "PLAN_TEST_SECONDS"
+    if raw is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, raw)
+    assert pr._env_seconds(name, 6.0) == expected
+
+
+def test_env_seconds_warns_on_a_bad_value(monkeypatch, caplog):
+    monkeypatch.setenv("PLAN_TEST_SECONDS", "abc")
+    with caplog.at_level(logging.WARNING, logger="plan_reader"):
+        pr._env_seconds("PLAN_TEST_SECONDS", 6.0)
+    assert "PLAN_TEST_SECONDS" in caplog.text
+
+
+def test_ocr_read_gets_budget_minus_one_second_as_its_timeout(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
+    with mock.patch.object(pr, "OCR_BUDGET_S", 25.0), \
+            mock.patch.object(plan_ocr, "available", return_value=True), \
+            mock.patch.object(plan_ocr, "read_lines", return_value=[line("14.30 x 10.40")]) as read:
+        _read_ocr(None, IN_RANGE)
+    assert read.call_args.kwargs["timeout_s"] == 24.0
+
+
 def test_read_plan_default_ocr_is_skipped_when_unavailable(monkeypatch):
     monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     def must_not_run(image):
@@ -767,7 +797,7 @@ def test_read_plan_default_ocr_uses_plan_ocr_when_available(monkeypatch):
     with mock.patch.object(plan_ocr, "available", return_value=True), \
             mock.patch.object(plan_ocr, "read_lines", return_value=[line("14.30 x 10.40")]) as read:
         result, _ = _read_ocr(None, IN_RANGE)
-    read.assert_called_once_with(PAGE, max_side=3600)
+    read.assert_called_once_with(PAGE, max_side=3600, timeout_s=5.0)
     assert result["sources"] == {"floor_sizes": "ocr", "ocr_lines": 1, "ocr": "ok",
                                  "floor_override": [{"floor": 1, "ai_area": 100.0, "ocr_area": 148.72,
                                                  "basis": "rooms"}], "dims": {"x_segments": [], "y_segments": [], "x_total": None, "y_total": None, "labels_kept": 0, "labels_dropped": 0}}

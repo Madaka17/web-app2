@@ -572,6 +572,8 @@ reads use the AI only. The 2026-12 live test on 4 real plans is in
 [Full-resolution OCR and floor-plan crop (2026-12)](#full-resolution-ocr-and-floor-plan-crop-2026-12).
 Earlier results (2026-11-30 and the dimension-line work) are kept below as history.
 
+`PLAN_OCR_BUDGET_S` sets how many seconds OCR gets before the read goes on without hints (default `6`). A value that is not a positive number is ignored with a warning. The Pi sets it to `25`, since its CPU needs about 10-15 s per plan.
+
 ### Full-resolution OCR and floor-plan crop (2026-12)
 
 **Pipeline**
