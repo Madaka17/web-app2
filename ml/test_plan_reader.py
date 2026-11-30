@@ -23,6 +23,7 @@ from unittest import mock
 
 import pytest
 
+import plan_dims as pd
 import plan_ocr
 import plan_reader as pr
 from plan_reader import PlanError, PlanJobs, clean, decode_image, parse, read_plan
@@ -665,13 +666,14 @@ def test_read_plan_puts_the_hint_paragraph_in_the_request():
     assert "[0.97] 14.30 x 10.40" in text and "ห้องนอน 1" in text
     assert result["sources"] == {"floor_sizes": "ocr", "ocr_lines": 2, "ocr": "ok",
                                  "floor_override": [{"floor": 1, "ai_area": 100.0, "ocr_area": 148.72,
-                                                 "basis": "rooms"}]}
+                                                 "basis": "rooms"}], "dims": {"x_segments": [], "y_segments": [], "x_total": None, "y_total": None, "labels_kept": 1, "labels_dropped": 0}}
 
 
 def test_read_plan_with_no_lines_sends_the_plain_prompt():
     result, call = _read_ocr(lambda image: [])
     assert _sent_prompt(call) == pr.PROMPT
-    assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "ok", "floor_override": []}
+    assert result["sources"] == {"floor_sizes": "ai", "ocr_lines": 0, "ocr": "ok", "floor_override": [],
+                                 "dims": {"x_segments": [], "y_segments": [], "x_total": None, "y_total": None, "labels_kept": 0, "labels_dropped": 0}}
 
 
 @pytest.fixture
@@ -754,11 +756,11 @@ def test_read_plan_default_ocr_uses_plan_ocr_when_available(monkeypatch):
     read.assert_called_once_with(PNG)
     assert result["sources"] == {"floor_sizes": "ocr", "ocr_lines": 1, "ocr": "ok",
                                  "floor_override": [{"floor": 1, "ai_area": 100.0, "ocr_area": 148.72,
-                                                 "basis": "rooms"}]}
+                                                 "basis": "rooms"}], "dims": {"x_segments": [], "y_segments": [], "x_total": None, "y_total": None, "labels_kept": 0, "labels_dropped": 0}}
 
 
-def test_cache_version_is_4_for_the_ocr_flag():
-    assert pr.CACHE_VERSION == 4
+def test_cache_version_is_5_for_the_ocr_flag():
+    assert pr.CACHE_VERSION == 5
 
 
 def test_end_to_end_real_ocr_fixes_a_floor_10_percent_too_small(monkeypatch):
@@ -1045,7 +1047,7 @@ def test_cache_key_differs_between_ocr_on_and_off(monkeypatch):
     monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     on = pr.plan_cache_key(PNG)
     assert off != on
-    assert pr.CACHE_VERSION == 4
+    assert pr.CACHE_VERSION == 5
 
 
 def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
@@ -1060,3 +1062,109 @@ def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
     assert submitted["status"] == "pending"  # a miss: the OCR-on entry is not reused
     assert wait(second, submitted["job_id"])["status"] == "done"
     assert len(calls) == 2
+
+
+# --- dimension lines in the OCR path (plan_dims) ---
+
+def boxed(text, cx, cy, w=40, h=20, conf=0.95):
+    box = [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]]
+    return {"text": text, "confidence": conf, "box": box}
+
+
+def dim_plan():
+    """Horizontal chain 1.50 4.00 4.00 1.50 at y=100, total 8.00 at y=60, vertical chain at x=50,
+    title block on the right edge, and two Thai room labels inside the drawing."""
+    return [
+        boxed("1.50", 150, 100), boxed("4.00", 260, 100), boxed("4.00", 370, 100), boxed("1.50", 480, 100),
+        boxed("8.00", 315, 60),
+        boxed("1.10", 50, 300, w=20, h=60), boxed("4.30", 50, 380, w=20, h=60), boxed("4.00", 50, 460, w=20, h=60),
+        boxed("สถาปนิก", 950, 500, w=100), boxed("A-04", 950, 550), boxed("2558", 950, 600), boxed("21", 950, 650),
+        boxed("ห้องนอน 1", 300, 250, w=100), boxed("ห้องน้ำ", 400, 520, w=100, conf=0.9),
+    ]
+
+
+def test_read_plan_ocr_path_sends_the_dimension_paragraph():
+    result, call = _read_ocr(lambda image: dim_plan(), IN_RANGE)
+    text = _sent_prompt(call)
+    assert text.startswith(pr.PROMPT + "\n\n")
+    assert "เส้นบอกระยะแนวนอน" in text and "1.50 | 4.00 | 4.00 | 1.50" in text
+    assert "1.10 | 4.30 | 4.00" in text
+    assert pd.DIMS_INSTRUCTION in text
+    assert "ห้องนอน 1" in text and "ห้องน้ำ" in text
+    assert "สถาปนิก" not in text and "A-04" not in text
+    assert pr.HINT_HEADER not in text
+
+
+def test_read_plan_fills_sources_dims():
+    result, _ = _read_ocr(lambda image: dim_plan(), IN_RANGE)
+    assert result["sources"]["dims"] == {
+        "x_segments": [1.5, 4.0, 4.0, 1.5], "y_segments": [1.1, 4.3, 4.0],
+        "x_total": 8.0, "y_total": 9.4, "labels_kept": 2, "labels_dropped": 1}
+
+
+def test_read_plan_with_two_dims_uses_the_dimension_paragraph():
+    lines = [boxed("1.50", 150, 100), boxed("4.00", 260, 100), boxed("ห้องนอน 1", 300, 300)]
+    result, call = _read_ocr(lambda image: lines, IN_RANGE)
+    assert "1.50 | 4.00" in _sent_prompt(call)
+    assert result["sources"]["dims"]["x_segments"] == [1.5, 4.0]
+
+
+def test_read_plan_with_one_dim_keeps_the_ocr_hint_text():
+    lines = [boxed("14.30 x 10.40", 300, 200, w=120, conf=0.97), boxed("1.50", 150, 100),
+             boxed("ห้องนอน 1", 300, 300)]
+    result, call = _read_ocr(lambda image: lines, IN_RANGE)
+    text = _sent_prompt(call)
+    expected_labels = [{"text": "ห้องนอน 1", "confidence": 0.95}]
+    assert text == pr.PROMPT + "\n\n" + hint_text({**ocr_hints(lines), "labels": expected_labels})
+    assert "เส้นบอกระยะ" not in text
+    assert result["sources"]["dims"]["x_segments"] == [1.5]  # a lone number is a chain of one
+
+
+def test_read_plan_drops_title_block_labels_from_the_prompt():
+    lines = [boxed("1.50", 150, 100), boxed("4.00", 260, 100), boxed("4.00", 370, 100),
+             boxed("ห้องนอน 1", 300, 130), boxed("สถาปนิก", 950, 700, w=100)]
+    result, call = _read_ocr(lambda image: lines, IN_RANGE)
+    text = _sent_prompt(call)
+    assert "ห้องนอน 1" in text
+    # Three numbers give a drawing area, and the title-block label on the right edge is outside it.
+    assert "สถาปนิก" not in text
+    assert result["sources"]["dims"]["labels_dropped"] == 1
+
+
+def test_ocr_off_result_has_no_dims_source():
+    with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
+            mock.patch("urllib.request.urlopen", return_value=reply(json.dumps(GOOD))) as call:
+        result = read_plan(PNG, "image/png")
+    assert _sent_prompt(call) == pr.PROMPT
+    assert "dims" not in result["sources"]
+
+
+def test_cache_version_is_5_for_the_dimension_prompt():
+    assert pr.CACHE_VERSION == 5
+
+
+def test_read_plan_survives_malformed_ocr_boxes():
+    nan = float("nan")
+    lines = [{"text": "1.50", "confidence": 0.95},
+             {"text": "4.00", "confidence": 0.95, "box": []},
+             {"text": "4.00", "confidence": 0.95, "box": [[nan, 0], [1, 0], [1, 1], [0, 1]]},
+             boxed("1.50", 150, 100), boxed("ห้องนอน 1", 300, 130)]
+    result, call = _read_ocr(lambda image: lines, IN_RANGE)
+    assert result["sources"]["ocr"] == "ok"
+    assert result["sources"]["dims"]["x_segments"] == [1.5]
+
+
+def test_read_plan_with_no_usable_lines_still_reads():
+    result, call = _read_ocr(lambda image: [{"text": "1.50", "confidence": 0.95}], IN_RANGE)
+    assert result["sources"]["ocr"] == "ok"
+    assert _sent_prompt(call) == pr.PROMPT
+
+
+def test_a_failing_dims_hint_falls_back_to_the_plain_prompt():
+    with mock.patch.object(pr, "ocr_paragraph", side_effect=ValueError("boom")), \
+            mock.patch.object(pr.log, "warning") as warn:
+        result, call = _read_ocr(lambda image: dim_plan(), IN_RANGE)
+    assert _sent_prompt(call) == pr.PROMPT
+    assert result["sources"]["ocr"] == "error"
+    assert "dims" not in result["sources"]
+    assert warn.call_count == 1

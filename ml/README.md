@@ -749,6 +749,45 @@ repo because no licence is stated.
 passes OCR in explicitly. Its `--live` and `--live-hard` modes therefore keep
 measuring OCR.
 
+### Dimension lines and title-block filter (2026-12)
+
+**What it does**
+- `plan_dims.py` reads the single numbers on dimension lines (`d.dd`) and groups them into chains per axis, splitting a chain at large gaps.
+- When the page holds two drawings, such as a floor plan beside a roof plan, it picks the drawing that contains the room labels.
+- It drops title-block and sheet-note text, keeping only text inside the drawing area.
+- It sends every chain to the AI, up to 4 per axis.
+- The feature is still behind `PLAN_OCR_HINTS=1` and stays off by default.
+
+**Offline reading quality** (OCR on the same 1600 px JPEG the browser uploads)
+- x axes mostly right: qry533 `1.50|4.00|4.00|1.50`, e72gbs `4.00|4.00|1.50|0.50`, yeds9c `4.00|3.00`, juad4t `5.00|3.50` + `2.30|2.70`.
+- y axes miss numbers. The OCR does not return some rotated numbers at 1600 px. For example, qry533's `1.10` and the two `4.00`. On a 3,573 px render of the same page, the two `4.00` are read, so a higher-resolution OCR input is a likely next step.
+- Title-block filter: 42–50 text lines dropped per page.
+
+**Live test** (4 DPT plans, 2 runs × 2 modes, 16 tokenme calls, about $0.32, on 2026-12-01). The truth is room sizes read by hand from each drawing's grid and dimension lines, accurate to about ±5%. Rooms are split into indoor and outdoor (carport, porch, laundry).
+
+Per-plan means:
+
+| plan | total err % ai → ai+dims | indoor err % | median room err % |
+|---|---|---|---|
+| บ้านห่วงใยไทยประชาสุขใจ 1 | 31.3 → 1.9 | 75.7 → 49.8 | 48.3 → 27.3 |
+| บ้านห่วงใยไทยประชาสุขใจ 2 | 14.4 → 19.1 | 65.3 → 29.3 | 46.0 → 47.8 |
+| บ้านครอบครัวไทยร่วมสมัย (2 นอน) | 8.1 → 16.1 | 10.6 → 16.8 | 22.9 → 42.7 |
+| บ้านครอบครัวไทยร่วมสมัย 4 ชั้น 1 | 33.5 → 25.9 | 16.0 → 2.6 | 36.4 → 0.0 |
+| **all** | **21.8 → 15.8** | **41.9 → 24.6** | **43.2 → 27.3** |
+
+Run-to-run spread of total error: AI-only 4.1 points, AI+dims 1.4.
+
+Reading:
+- Overall better on every summary metric.
+- Not good enough to enable. The 2-bedroom plan (floor plan and roof plan on one page) got worse on all three measures (median room error 22.9 → 42.7), so the agreed rule of "no plan much worse" fails. OCR stays off.
+- The indoor metric classifies the AI's room names by keyword, so it is rough. For example, it gives 75.7% for AI-only on plan 1.
+- Sample size is 4 plans with 2 runs each.
+
+**Next steps**
+1. Run OCR on a higher-resolution image than the 1600 px upload, for example by sending a second full-resolution image for OCR only.
+2. Fix the two-drawing page.
+3. Test more plans.
+
 ### Limits
 
 - Printed text only.
@@ -788,6 +827,10 @@ measuring OCR.
 | `test_plan_ocr.py` | tests for `plan_ocr.py` |
 | `test_eval_plan_ocr.py` | tests for `eval_plan_ocr.py` |
 | `test_make_test_plans.py` | tests for `make_test_plans.py` |
+| `plan_dims.py` | reads dimension-line numbers into per-axis chains; picks the floor-plan cluster; drops title-block text |
+| `test_plan_dims.py` | tests for `plan_dims.py` |
+| `eval_real_plans.py` | live AI-only vs AI+dims comparison on real plans (scored against hand-read room sizes) |
+| `test_eval_real_plans.py` | tests for `eval_real_plans.py` |
 
 ## Limits worth repeating
 

@@ -20,6 +20,7 @@ import contextlib
 import copy
 import hashlib
 import http.client
+import io
 import json
 import logging
 import math
@@ -38,6 +39,9 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from PIL import Image
+
+import plan_dims as pd
 import plan_ocr
 
 log = logging.getLogger(__name__)
@@ -99,7 +103,7 @@ MAX_PENDING = 10
 CACHE_SIZE = 200
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
@@ -489,8 +493,50 @@ def _mark_timed_out(future) -> None:
         _ocr_timed_out = future
 
 
-def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str]:
-    """(hints, status) with status ok | unavailable | error | timeout | busy. Never raises.
+def _image_size(image: bytes, lines: list[dict]) -> tuple[float, float]:
+    """Pixel size of the plan. If the bytes do not decode, the extent of the OCR boxes stands in."""
+    if not lines:
+        return 0.0, 0.0
+    try:
+        with Image.open(io.BytesIO(image)) as im:
+            return float(im.width), float(im.height)
+    except Exception:
+        pts = [p for ln in pd.usable_lines(lines) for p in ln["box"]]
+        if not pts:
+            return 0.0, 0.0
+        return max(p[0] for p in pts), max(p[1] for p in pts)
+
+
+def _dims_info(image: bytes, lines: list[dict]) -> dict:
+    """Dimension numbers, axis chains and drawing-area Thai labels from the OCR lines."""
+    img_w, img_h = _image_size(image, lines)
+    dims = pd.floor_plan_dims(lines, pd.dimension_numbers(lines), img_w, img_h)
+    area = pd.drawing_area(lines, dims, img_w, img_h)
+    labels, dropped = pd.split_labels(lines, area)
+    ref = ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2)
+    return {"dims": dims, "summary": pd.axis_summary(pd.chains(dims), ref=ref),
+            "labels": labels, "labels_dropped": dropped}
+
+
+def ocr_paragraph(image: bytes, lines: list[dict], hints: dict) -> tuple[str, dict]:
+    """(prompt paragraph, dims info). Dimension chains when at least 2 numbers are found, else the
+    W x L hint text. Thai labels are limited to the drawing area in both cases."""
+    info = _dims_info(image, lines)
+    if len(info["dims"]) >= 2:
+        return pd.dims_hint_text(info["summary"], info["labels"]), info
+    return hint_text({**hints, "labels": info["labels"]}), info
+
+
+def _dims_source(info: dict) -> dict:
+    s = info["summary"]
+    return {"x_segments": s["x"]["segments"], "y_segments": s["y"]["segments"],
+            "x_total": s["x"]["total"], "y_total": s["y"]["total"],
+            "labels_kept": len(info["labels"]), "labels_dropped": info["labels_dropped"]}
+
+
+def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str, list[dict]]:
+    """(hints, status, lines) with status ok | unavailable | error | timeout | busy. Never raises.
+    lines are the raw OCR lines when status is ok, otherwise [].
 
     ocr=None uses plan_ocr.read_lines when plan_ocr.available(). OCR runs on a
     background thread and waits at most OCR_BUDGET_S from submission, so queue
@@ -505,22 +551,23 @@ def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str]:
             if not _ocr_warned:
                 _ocr_warned = True
                 log.warning("plan OCR unavailable; reading with AI only")
-            return empty, "unavailable"
+            return empty, "unavailable", []
         ocr = plan_ocr.read_lines
     future = _submit_ocr(image, ocr)
     if future is None:
         log.warning("plan OCR still running from a timed-out read; reading with AI only")
-        return empty, "busy"
+        return empty, "busy", []
     try:
-        hints = ocr_hints(future.result(timeout=OCR_BUDGET_S))
+        lines = future.result(timeout=OCR_BUDGET_S)
+        hints = ocr_hints(lines)
     except FutureTimeout:
         _mark_timed_out(future)
         log.warning("plan OCR over budget (%.1fs, queue time included); reading with AI only", OCR_BUDGET_S)
-        return empty, "timeout"
+        return empty, "timeout", []
     except Exception as e:
         log.warning("plan OCR failed; reading with AI only: %s", e)
-        return empty, "error"
-    return hints, "ok"
+        return empty, "error", []
+    return hints, "ok", lines
 
 
 def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
@@ -532,11 +579,19 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     # if it changed between the two, a read could be cached under the wrong key. This is
     # acceptable because PLAN_OCR_HINTS is process config that does not change at runtime.
     hints = None  # None: OCR is off, so there are no hints and no override
+    lines: list[dict] = []
     if ocr is not None or ocr_enabled():
-        hints, ocr_status = _ocr_hints_for(image, ocr)
+        hints, ocr_status, lines = _ocr_hints_for(image, ocr)
     else:
         ocr_status = "disabled"
-    paragraph = hint_text(hints) if hints is not None else ""
+    paragraph = ""
+    dims_info = None
+    if hints is not None:
+        try:
+            paragraph, dims_info = ocr_paragraph(image, lines, hints)
+        except Exception as e:  # the dims hint is optional: the AI read still goes ahead without it
+            log.warning("plan dims hint failed; reading without it: %s", e)
+            paragraph, dims_info, ocr_status = "", None, "error"
     prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
     b64 = base64.b64encode(image).decode()
     body = json.dumps({
@@ -632,6 +687,8 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
         raw, sources = apply_hints(raw, hints)
     result = clean(raw)
     result["sources"] = {**sources, "ocr": ocr_status}
+    if dims_info is not None and ocr_status == "ok":
+        result["sources"]["dims"] = _dims_source(dims_info)
     return result
 
 
