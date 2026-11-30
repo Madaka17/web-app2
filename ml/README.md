@@ -660,7 +660,7 @@ applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
 `floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
 Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
 as `{skipped: "rooms_without_floor"}`. It is `[]` when nothing happened. The
-cache version is 4, and the OCR flag is part of the cache key, so OCR-on and
+cache version is 6, and the OCR flag is part of the cache key, so OCR-on and
 OCR-off reads of the same image never share an entry. Reads cached under older
 versions are dropped. OCR
 text is sent only inside the existing tokenme request.
