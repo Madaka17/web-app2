@@ -23,6 +23,7 @@ from dataclasses import dataclass
 DIM_CONF = 0.80
 DIM_MIN_M, DIM_MAX_M = 0.30, 40.0
 PAD_FRAC = 0.08
+BBOX_PAD_FRAC = 0.06  # padding of the floor-plan box used to crop the AI image
 MIN_DIMS_FOR_AREA = 3
 ROW_TOL = 0.6          # rows and columns: |offset| <= ROW_TOL x median text thickness
 GAP_FACTOR = 3.0       # a gap wider than this many median gaps splits a row or column
@@ -133,6 +134,12 @@ def floor_plan_dims(lines: list[dict], dims: list[Dim], img_w: float, img_h: flo
     """
     if len(dims) < 2:
         return dims
+    cluster = _floor_plan_cluster(lines, dims, img_w, img_h)
+    return dims if cluster is None else cluster
+
+
+def _floor_plan_cluster(lines: list[dict], dims: list[Dim], img_w: float, img_h: float) -> list[Dim] | None:
+    """The chosen drawing's numbers, or None when the page does not split into two or more drawings."""
     ds = sorted(dims, key=lambda d: d.cx)
     clusters = [[ds[0]]]
     right = ds[0].cx + ds[0].w / 2
@@ -147,7 +154,7 @@ def floor_plan_dims(lines: list[dict], dims: list[Dim], img_w: float, img_h: flo
     clusters = [c for c in clusters
                 if len(c) >= 2 and any(d.vertical for d in c) and any(not d.vertical for d in c)]
     if len(clusters) < 2:
-        return dims
+        return None
     labels = _label_centres(lines)
     px, py = PAD_FRAC * img_w, PAD_FRAC * img_h
 
@@ -160,6 +167,25 @@ def floor_plan_dims(lines: list[dict], dims: list[Dim], img_w: float, img_h: flo
         return (n, len(cluster))
 
     return max(clusters, key=score)
+
+
+def floor_plan_bbox(lines: list[dict], img_w: float, img_h: float) -> tuple[float, float, float, float] | None:
+    """The page box around the floor plan: the chosen drawing's numbers padded by BBOX_PAD_FRAC of the
+    image size and clipped to it. None when only one drawing is found or no clear split exists."""
+    if img_w <= 0 or img_h <= 0:
+        return None
+    dims = dimension_numbers(lines)
+    if len(dims) < 2:
+        return None
+    cluster = _floor_plan_cluster(lines, dims, img_w, img_h)
+    if cluster is None:
+        return None
+    px, py = BBOX_PAD_FRAC * img_w, BBOX_PAD_FRAC * img_h
+    x0 = min(d.cx - d.w / 2 for d in cluster) - px
+    x1 = max(d.cx + d.w / 2 for d in cluster) + px
+    y0 = min(d.cy - d.h / 2 for d in cluster) - py
+    y1 = max(d.cy + d.h / 2 for d in cluster) + py
+    return (max(0.0, x0), max(0.0, y0), min(float(img_w), x1), min(float(img_h), y1))
 
 
 def _label_centres(lines: list[dict]) -> list[tuple[float, float]]:

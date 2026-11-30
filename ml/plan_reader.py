@@ -73,6 +73,9 @@ OCR_MAX_SIDE = 3600
 # The AI copy: the browser used to send 1600 px JPEG q85, so the model input stays the same.
 AI_LONG_EDGE = 1600
 AI_JPEG_QUALITY = 85
+# A page with several drawings is cropped to the floor plan only if that box covers less of the page.
+CROP_MAX_AREA_FRAC = 0.85
+CROP_JPEG_QUALITY = 95  # the crop is encoded once more by ai_image, so keep it close to lossless
 # One OCR thread for the process. A timed-out pass keeps it busy until it finishes.
 # The pool thread is non-daemon, so interpreter exit joins it. That is acceptable:
 # a job is bounded by the engine's own run time (a few seconds), and a timed-out
@@ -469,6 +472,41 @@ def plan_cache_key(image: bytes) -> str:
     return hashlib.sha256(image).hexdigest() + (":ocr" if ocr_enabled() else ":no-ocr")
 
 
+def _flatten_white(im: Image.Image) -> Image.Image:
+    """RGB copy of im with any transparency composited onto white."""
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        return Image.alpha_composite(white, rgba).convert("RGB")
+    return im.convert("RGB")
+
+
+def _floor_plan_crop(image: bytes, lines: list[dict]) -> tuple[bytes, str, list[int]] | None:
+    """(AI image, mime, bbox) cropped to the floor plan, when the page holds several drawings and
+    that box covers under CROP_MAX_AREA_FRAC of the page. None otherwise, including for bytes that
+    do not decode. The bbox is in whole pixels of the full upload, rounded outward."""
+    try:
+        im = Image.open(io.BytesIO(image))
+    except Exception:
+        return None
+    with im:
+        im.load()
+        w, h = im.size
+        box = pd.floor_plan_bbox(lines, w, h)
+        if box is None:
+            return None
+        x0 = max(0, math.floor(round(box[0], 3)))
+        y0 = max(0, math.floor(round(box[1], 3)))
+        x1 = min(w, math.ceil(round(box[2], 3)))
+        y1 = min(h, math.ceil(round(box[3], 3)))
+        if (x1 - x0) * (y1 - y0) >= CROP_MAX_AREA_FRAC * w * h:
+            return None
+        buf = io.BytesIO()
+        _flatten_white(im.crop((x0, y0, x1, y1))).save(buf, "JPEG", quality=CROP_JPEG_QUALITY)
+    ai_bytes, ai_mime = ai_image(buf.getvalue(), "image/jpeg")
+    return ai_bytes, ai_mime, [x0, y0, x1, y1]
+
+
 def ai_image(image: bytes, mime: str) -> tuple[bytes, str]:
     """The copy the model reads: long edge AI_LONG_EDGE, flattened onto white, JPEG q85.
 
@@ -481,12 +519,7 @@ def ai_image(image: bytes, mime: str) -> tuple[bytes, str]:
             w, h = im.size
             if max(w, h) <= AI_LONG_EDGE:
                 return image, mime
-            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
-                rgba = im.convert("RGBA")
-                flat = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-                flat = Image.alpha_composite(flat, rgba).convert("RGB")
-            else:
-                flat = im.convert("RGB")
+            flat = _flatten_white(im)
             scale = AI_LONG_EDGE / max(w, h)
             size = (max(1, round(w * scale)), max(1, round(h * scale)))
             flat = flat.resize(size, Image.Resampling.LANCZOS)
@@ -629,6 +662,15 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
             paragraph, dims_info, ocr_status = "", None, "error"
     prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
     ai_bytes, ai_mime = ai_image(image, mime)
+    crop = None
+    if ocr_status == "ok":
+        try:
+            cropped = _floor_plan_crop(image, lines)
+        except Exception as e:  # the crop is optional: the read goes ahead on the full page
+            log.warning("plan floor-plan crop failed; reading the full page: %s", e)
+            cropped = None
+        if cropped is not None:
+            ai_bytes, ai_mime, crop = cropped
     b64 = base64.b64encode(ai_bytes).decode()
     body = json.dumps({
         "model": MODEL,
@@ -725,6 +767,8 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     result["sources"] = {**sources, "ocr": ocr_status}
     if dims_info is not None and ocr_status == "ok":
         result["sources"]["dims"] = _dims_source(dims_info)
+    if crop is not None:
+        result["sources"]["crop"] = {"bbox": crop, "reason": "multiple_drawings"}
     return result
 
 

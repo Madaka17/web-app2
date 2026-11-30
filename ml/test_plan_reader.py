@@ -1220,3 +1220,80 @@ def test_ai_image_passes_undecodable_bytes_through_unchanged():
 def test_plan_ocr_full_resolution_budget_and_cache_version_6():
     assert pr.CACHE_VERSION == 6
     assert pr.OCR_MAX_SIDE == 3600
+
+
+# --- Part B: crop a multi-drawing page to its floor plan before the AI read --------------
+
+def _noisy_jpeg(w, h):
+    buf = io.BytesIO()
+    Image.effect_noise((w, h), 60).convert("RGB").save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def _two_drawings_lines():
+    """Fake OCR for a 3200 x 2000 page: a floor plan with two rooms at the left, a second
+    drawing with no room labels at the right."""
+    return [
+        boxed("4.00", 400, 300), boxed("3.00", 520, 300), boxed("1.50", 640, 300),
+        boxed("2.00", 220, 500, w=20, h=60), boxed("3.50", 220, 620, w=20, h=60),
+        boxed("ห้องนอน 1", 500, 500, w=100), boxed("ห้องน้ำ", 700, 600, w=100),
+        boxed("1.30", 2400, 300), boxed("7.00", 2500, 300),
+        boxed("9.50", 2300, 700, w=20, h=60), boxed("8.20", 2300, 900, w=20, h=60),
+    ]
+
+
+def _sent_image_bytes(call) -> bytes:
+    url = json.loads(call.call_args[0][0].data)["messages"][0]["content"][1]["image_url"]["url"]
+    return base64.b64decode(url.split(",", 1)[1])
+
+
+def _read_with_key(page, mime, ocr):
+    with mock.patch.dict("os.environ", {"TOKENME_API_KEY": "k"}), \
+            mock.patch("urllib.request.urlopen", return_value=reply(json.dumps(GOOD))) as call:
+        result = read_plan(page, mime, ocr=ocr)
+    return result, call
+
+
+def test_multi_drawing_page_is_cropped_to_the_floor_plan_for_the_ai():
+    page = _noisy_jpeg(3200, 2000)
+    result, call = _read_with_key(page, "image/jpeg", lambda image: _two_drawings_lines())
+    assert result["sources"]["crop"] == {"bbox": [18, 170, 852, 770], "reason": "multiple_drawings"}
+    sent = _sent_image_bytes(call)
+    assert len(sent) < len(page)
+    with Image.open(io.BytesIO(sent)) as im:
+        assert im.size == (834, 600)  # the crop, under the 1600 px AI edge so it passes through
+
+
+def test_no_crop_for_a_single_drawing_page_and_the_ai_gets_the_full_upload():
+    page = _noisy_jpeg(3200, 2000)
+    result, call = _read_with_key(page, "image/jpeg", lambda image: dim_plan())
+    assert "crop" not in result["sources"]
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]
+
+
+def test_no_crop_when_the_box_covers_85_percent_or_more_of_the_page():
+    page = _noisy_jpeg(3200, 2000)
+    with mock.patch.object(pd, "floor_plan_bbox", return_value=(0, 0, 3200, 1900)):
+        result, call = _read_with_key(page, "image/jpeg", lambda image: _two_drawings_lines())
+    assert "crop" not in result["sources"]
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]
+
+
+def test_crop_failure_gives_the_full_image_and_one_warning():
+    page = _noisy_jpeg(3200, 2000)
+    with mock.patch.object(pd, "floor_plan_bbox", side_effect=RuntimeError("boom")), \
+            mock.patch.object(pr.log, "warning") as warn:
+        result, call = _read_with_key(page, "image/jpeg", lambda image: _two_drawings_lines())
+    assert "crop" not in result["sources"]
+    assert result["sources"]["ocr"] == "ok"
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]
+    assert warn.call_count == 1
+
+
+def test_ocr_off_sends_only_the_ai_copy_of_the_full_upload(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    page = _noisy_jpeg(3200, 2000)
+    result, call = _read_with_key(page, "image/jpeg", None)
+    assert "crop" not in result["sources"]
+    assert result["sources"]["ocr"] == "disabled"
+    assert _sent_image_bytes(call) == pr.ai_image(page, "image/jpeg")[0]

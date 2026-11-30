@@ -134,6 +134,7 @@ def test_offline_prints_segments_totals_and_labels_without_calling_a_model(capsy
     assert "labels kept 2, dropped 1" in out
     assert "hint: " in out
     assert re.search(r"OCR [0-9]+\.[0-9]+ s", out)
+    assert "crop: none" in out  # the synthetic plan is one drawing
 
 
 # --- --make-uploads: the same bytes the new browser sends -------------------------------

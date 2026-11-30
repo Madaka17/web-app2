@@ -24,6 +24,7 @@ import statistics
 import time
 from pathlib import Path
 
+import plan_dims as pd
 import plan_ocr
 import plan_reader as pr
 import plan_text
@@ -204,6 +205,16 @@ def _fmt(values: list[float]) -> str:
     return " | ".join(f"{v:.2f}" for v in values) if values else "(none)"
 
 
+def crop_decision(box, w: float, h: float) -> str:
+    """How read_plan will treat the page: crop to the floor-plan box, or send the full page."""
+    if box is None:
+        return "none (one drawing or no clear split)"
+    frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
+    if frac >= pr.CROP_MAX_AREA_FRAC:
+        return f"none (box covers {frac:.0%} of the page)"
+    return f"floor plan {[round(v) for v in box]}, {frac:.0%} of the page"
+
+
 def run_offline(plans: list[tuple[str, Path]], ocr=None) -> None:
     # The plan path's settings: full resolution, up to OCR_MAX_SIDE.
     ocr = ocr or functools.partial(plan_ocr.read_lines, max_side=pr.OCR_MAX_SIDE, timeout_s=60.0)
@@ -226,6 +237,8 @@ def run_offline(plans: list[tuple[str, Path]], ocr=None) -> None:
                 print(f"     chain {i} at {c['position']}: {_fmt(c['values'])}  (sum {c['sum']:.2f})")
         print(f"   labels kept {len(info['labels'])}, dropped {info['labels_dropped']}")
         print(f"   hint: {para}")
+        w, h = pr._image_size(image, lines)
+        print(f"   crop: {crop_decision(pd.floor_plan_bbox(lines, w, h), w, h)}")
 
 
 def main(argv=None) -> None:
