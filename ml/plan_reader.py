@@ -18,6 +18,7 @@ import base64
 import binascii
 import contextlib
 import copy
+import functools
 import hashlib
 import http.client
 import io
@@ -67,6 +68,11 @@ SCALE_TO = 0.85
 # OCR hints. OCR runs before the model call. Past OCR_BUDGET_S the read goes on
 # without hints; the OCR thread is not cancelled and its result is discarded.
 OCR_BUDGET_S = 6.0
+# OCR reads the full upload; read_lines downscales to this long edge itself.
+OCR_MAX_SIDE = 3600
+# The AI copy: the browser used to send 1600 px JPEG q85, so the model input stays the same.
+AI_LONG_EDGE = 1600
+AI_JPEG_QUALITY = 85
 # One OCR thread for the process. A timed-out pass keeps it busy until it finishes.
 # The pool thread is non-daemon, so interpreter exit joins it. That is acceptable:
 # a job is bounded by the engine's own run time (a few seconds), and a timed-out
@@ -103,7 +109,7 @@ MAX_PENDING = 10
 CACHE_SIZE = 200
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
@@ -463,6 +469,35 @@ def plan_cache_key(image: bytes) -> str:
     return hashlib.sha256(image).hexdigest() + (":ocr" if ocr_enabled() else ":no-ocr")
 
 
+def ai_image(image: bytes, mime: str) -> tuple[bytes, str]:
+    """The copy the model reads: long edge AI_LONG_EDGE, flattened onto white, JPEG q85.
+
+    An image whose long edge is already at most AI_LONG_EDGE is returned unchanged. So is
+    input that does not decode: the model then gets exactly what the upload held.
+    """
+    try:
+        with Image.open(io.BytesIO(image)) as im:
+            im.load()
+            w, h = im.size
+            if max(w, h) <= AI_LONG_EDGE:
+                return image, mime
+            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                rgba = im.convert("RGBA")
+                flat = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                flat = Image.alpha_composite(flat, rgba).convert("RGB")
+            else:
+                flat = im.convert("RGB")
+            scale = AI_LONG_EDGE / max(w, h)
+            size = (max(1, round(w * scale)), max(1, round(h * scale)))
+            flat = flat.resize(size, Image.Resampling.LANCZOS)
+    except Exception as e:
+        log.info("plan AI copy not made; sending the upload as it is: %s", e)
+        return image, mime
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=AI_JPEG_QUALITY)
+    return buf.getvalue(), "image/jpeg"
+
+
 def _expire(resp, expired: threading.Event) -> None:
     """Watchdog: mark the read as past its deadline and wake a thread blocked in recv."""
     expired.set()
@@ -552,7 +587,7 @@ def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str, list[dict]]:
                 _ocr_warned = True
                 log.warning("plan OCR unavailable; reading with AI only")
             return empty, "unavailable", []
-        ocr = plan_ocr.read_lines
+        ocr = functools.partial(plan_ocr.read_lines, max_side=OCR_MAX_SIDE)
     future = _submit_ocr(image, ocr)
     if future is None:
         log.warning("plan OCR still running from a timed-out read; reading with AI only")
@@ -593,7 +628,8 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
             log.warning("plan dims hint failed; reading without it: %s", e)
             paragraph, dims_info, ocr_status = "", None, "error"
     prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
-    b64 = base64.b64encode(image).decode()
+    ai_bytes, ai_mime = ai_image(image, mime)
+    b64 = base64.b64encode(ai_bytes).decode()
     body = json.dumps({
         "model": MODEL,
         "temperature": 0,
@@ -603,7 +639,7 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
         "chat_template_kwargs": {"thinking": False},
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            {"type": "image_url", "image_url": {"url": f"data:{ai_mime};base64,{b64}"}},
         ]}],
     }).encode()
     req = urllib.request.Request(URL, body, {

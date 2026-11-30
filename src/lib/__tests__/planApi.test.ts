@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { appliedOverrides } from "../planApi";
+import { appliedOverrides, uploadAttempts, uploadScale } from "../planApi";
 
 describe("appliedOverrides", () => {
   it("returns nothing when sources is absent (older API or cached read)", () => {
@@ -33,5 +33,44 @@ describe("appliedOverrides", () => {
     ] as unknown as Array<{ floor: number; ai_area: number; ocr_area: number; basis: "rooms" }>;
     const sources = { floor_sizes: "ocr" as const, ocr_lines: 4, ocr: "ok" as const, floor_override: [...bad, good] };
     expect(appliedOverrides(sources)).toEqual([good]);
+  });
+});
+
+describe("uploadScale", () => {
+  it("scales a 6000 x 4000 render to a 3200 px long edge", () => {
+    expect(uploadScale(6000, 4000)).toBeCloseTo(3200 / 6000, 10);
+  });
+
+  it("never enlarges a small image", () => {
+    expect(uploadScale(1200, 900)).toBe(1);
+  });
+
+  it("uses the longer side for portrait images", () => {
+    expect(uploadScale(2000, 4000)).toBeCloseTo(0.8, 10);
+  });
+});
+
+describe("uploadAttempts", () => {
+  it("tries q0.85 first, then q0.75, then steps the long edge down by 400 px to 1600", () => {
+    expect(uploadAttempts(6000, 4000)).toEqual([
+      { edge: 3200, quality: 0.85 },
+      { edge: 3200, quality: 0.75 },
+      { edge: 2800, quality: 0.75 },
+      { edge: 2400, quality: 0.75 },
+      { edge: 2000, quality: 0.75 },
+      { edge: 1600, quality: 0.75 },
+    ]);
+  });
+
+  it("only uses the image's own size for a small plan, so it never enlarges", () => {
+    expect(uploadAttempts(2000, 1500)).toEqual([
+      { edge: 2000, quality: 0.85 },
+      { edge: 2000, quality: 0.75 },
+      { edge: 1600, quality: 0.75 },
+    ]);
+    expect(uploadAttempts(1000, 800)).toEqual([
+      { edge: 1000, quality: 0.85 },
+      { edge: 1000, quality: 0.75 },
+    ]);
   });
 });

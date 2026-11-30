@@ -21,6 +21,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+from PIL import Image
+
 import pytest
 
 import plan_dims as pd
@@ -753,14 +755,14 @@ def test_read_plan_default_ocr_uses_plan_ocr_when_available(monkeypatch):
     with mock.patch.object(plan_ocr, "available", return_value=True), \
             mock.patch.object(plan_ocr, "read_lines", return_value=[line("14.30 x 10.40")]) as read:
         result, _ = _read_ocr(None, IN_RANGE)
-    read.assert_called_once_with(PNG)
+    read.assert_called_once_with(PNG, max_side=3600)
     assert result["sources"] == {"floor_sizes": "ocr", "ocr_lines": 1, "ocr": "ok",
                                  "floor_override": [{"floor": 1, "ai_area": 100.0, "ocr_area": 148.72,
                                                  "basis": "rooms"}], "dims": {"x_segments": [], "y_segments": [], "x_total": None, "y_total": None, "labels_kept": 0, "labels_dropped": 0}}
 
 
-def test_cache_version_is_5_for_the_ocr_flag():
-    assert pr.CACHE_VERSION == 5
+def test_cache_version_is_6_for_the_ocr_flag():
+    assert pr.CACHE_VERSION == 6
 
 
 def test_end_to_end_real_ocr_fixes_a_floor_10_percent_too_small(monkeypatch):
@@ -1047,7 +1049,7 @@ def test_cache_key_differs_between_ocr_on_and_off(monkeypatch):
     monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     on = pr.plan_cache_key(PNG)
     assert off != on
-    assert pr.CACHE_VERSION == 5
+    assert pr.CACHE_VERSION == 6
 
 
 def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
@@ -1139,8 +1141,8 @@ def test_ocr_off_result_has_no_dims_source():
     assert "dims" not in result["sources"]
 
 
-def test_cache_version_is_5_for_the_dimension_prompt():
-    assert pr.CACHE_VERSION == 5
+def test_cache_version_is_6_for_the_dimension_prompt():
+    assert pr.CACHE_VERSION == 6
 
 
 def test_read_plan_survives_malformed_ocr_boxes():
@@ -1168,3 +1170,53 @@ def test_a_failing_dims_hint_falls_back_to_the_plain_prompt():
     assert result["sources"]["ocr"] == "error"
     assert "dims" not in result["sources"]
     assert warn.call_count == 1
+
+
+# --- Part A: full-resolution upload, AI copy at 1600 px ---------------------------------
+
+def _jpeg(w, h, color=(120, 60, 30)):
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def test_ai_image_downscales_a_large_image_to_1600_long_edge():
+    src = _jpeg(3200, 2000)
+    out, mime = pr.ai_image(src, "image/jpeg")
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.format == "JPEG"
+        assert im.size == (1600, 1000)
+    assert len(out) < len(src)
+
+
+def test_ai_image_passes_a_small_image_through_byte_identical():
+    src = _jpeg(1200, 900)
+    out, mime = pr.ai_image(src, "image/jpeg")
+    assert out == src
+    assert mime == "image/jpeg"
+
+
+def test_ai_image_flattens_a_png_with_alpha_onto_white():
+    img = Image.new("RGBA", (2000, 1000), (0, 0, 0, 0))  # fully transparent
+    img.paste((0, 0, 0, 255), (900, 400, 1100, 600))     # an opaque black block in the middle
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    out, mime = pr.ai_image(buf.getvalue(), "image/png")
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.mode == "RGB" and max(im.size) == 1600
+        r, g, b = im.getpixel((5, 5))
+        assert min(r, g, b) >= 250  # transparent corner is white, not black
+        cx, cy = im.size[0] // 2, im.size[1] // 2
+        assert max(im.getpixel((cx, cy))) <= 20  # the opaque block stays dark
+
+
+def test_ai_image_passes_undecodable_bytes_through_unchanged():
+    out, mime = pr.ai_image(PNG, "image/png")
+    assert out == PNG and mime == "image/png"
+
+
+def test_plan_ocr_full_resolution_budget_and_cache_version_6():
+    assert pr.CACHE_VERSION == 6
+    assert pr.OCR_MAX_SIDE == 3600

@@ -21,6 +21,7 @@ import functools
 import json
 import os
 import statistics
+import time
 from pathlib import Path
 
 import plan_ocr
@@ -35,6 +36,43 @@ PLAN_PREFIX = "upload_"
 # left out when scoring indoor-only error. ซักล้าง (laundry) is outdoor, as truth.json marks it;
 # the truth side of indoor error uses each room's own kind field.
 OUTDOOR_KEYWORDS = ("จอด", "เฉลียง", "ระเบียง", "ลาน", "ซักล้าง")
+
+
+MAKE_UPLOAD_PAGES = {"qry533": 10, "e72gbs": 10, "yeds9c": 10, "juad4t": 10}
+RENDER_SCALE = 3.0
+UPLOAD_LONG_EDGE = 3200  # src/lib/planApi.ts LONG_EDGE
+UPLOAD_QUALITY = 85      # the browser's JPEG q0.85
+
+
+def make_uploads(pdf_dir: Path, out_dir: Path, pages: dict[str, int] | None = None) -> list[Path]:
+    """Render each named PDF page the way the browser does before upload.
+
+    The page is rendered at RENDER_SCALE, flattened onto white, scaled so the long edge is at
+    most UPLOAD_LONG_EDGE (never enlarged) and saved as JPEG at UPLOAD_QUALITY. Writes
+    upload_<name>.jpg into out_dir and returns the paths.
+    """
+    import pypdfium2 as pdfium
+    from PIL import Image
+
+    pages = MAKE_UPLOAD_PAGES if pages is None else pages
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, index in pages.items():
+        doc = pdfium.PdfDocument(str(pdf_dir / f"{name}.pdf"))
+        try:
+            rendered = doc[index].render(scale=RENDER_SCALE).to_pil().convert("RGBA")
+        finally:
+            doc.close()
+        flat = Image.new("RGBA", rendered.size, (255, 255, 255, 255))
+        flat = Image.alpha_composite(flat, rendered).convert("RGB")
+        w, h = flat.size
+        scale = min(1.0, UPLOAD_LONG_EDGE / max(w, h))
+        if scale < 1.0:
+            flat = flat.resize((round(w * scale), round(h * scale)), Image.Resampling.LANCZOS)
+        path = out_dir / f"upload_{name}.jpg"
+        flat.save(path, "JPEG", quality=UPLOAD_QUALITY)
+        written.append(path)
+    return written
 
 
 def is_outdoor(name: str) -> bool:
@@ -167,17 +205,20 @@ def _fmt(values: list[float]) -> str:
 
 
 def run_offline(plans: list[tuple[str, Path]], ocr=None) -> None:
-    ocr = ocr or functools.partial(plan_ocr.read_lines, timeout_s=60.0)
+    # The plan path's settings: full resolution, up to OCR_MAX_SIDE.
+    ocr = ocr or functools.partial(plan_ocr.read_lines, max_side=pr.OCR_MAX_SIDE, timeout_s=60.0)
     for name, path in plans:
         image = path.read_bytes()
+        started = time.monotonic()
         try:
             lines = ocr(image)
         except Exception as e:
             print(f"== {name}: OCR failed ({type(e).__name__}: {e})")
             continue
+        elapsed = time.monotonic() - started
         para, info = pr.ocr_paragraph(image, lines, pr.ocr_hints(lines))
         s = info["summary"]
-        print(f"== {name}: {len(lines)} OCR lines, {len(info['dims'])} dimension numbers")
+        print(f"== {name}: {len(lines)} OCR lines, {len(info['dims'])} dimension numbers, OCR {elapsed:.2f} s")
         for axis, label in (("x", "x (left to right)"), ("y", "y (top to bottom)")):
             a = s[axis]
             print(f"   {label}: total {a['total']}  outer {a['outer']}  segments {_fmt(a['segments'])}")
@@ -189,12 +230,21 @@ def run_offline(plans: list[tuple[str, Path]], ocr=None) -> None:
 
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--plans", required=True, type=Path, help="folder of upload_<name>.jpg page images")
+    p.add_argument("--plans", type=Path, help="folder of upload_<name>.jpg page images")
     p.add_argument("--truth", type=Path, help="JSON list of {name, stated_m2, rooms}; required with --live")
     p.add_argument("--runs", type=int, default=1, help="1 or 2 (live only)")
     p.add_argument("--live", action="store_true", help="make paid model calls")
     p.add_argument("--out", type=Path, default=Path("real_plans_eval.json"), help="live results file")
+    p.add_argument("--make-uploads", nargs=2, type=Path, metavar=("PDF_DIR", "OUT_DIR"),
+                   help="render the pages in MAKE_UPLOAD_PAGES as browser-style upload_<name>.jpg files, then exit")
     args = p.parse_args(argv)
+    if args.make_uploads:
+        pdf_dir, out_dir = args.make_uploads
+        for path in make_uploads(pdf_dir, out_dir):
+            print(f"wrote {path}")
+        return
+    if args.plans is None:
+        p.error("--plans is required (or use --make-uploads)")
     plans = plan_files(args.plans)
     if not plans:
         raise SystemExit(f"no upload_*.jpg files in {args.plans}")
