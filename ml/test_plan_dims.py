@@ -1,0 +1,170 @@
+"""Dimension-line reading and drawing-area filtering for plan OCR hints. Model-free.
+
+Run: cd ml && PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe -m pytest -q test_plan_dims.py
+"""
+from __future__ import annotations
+
+import plan_dims as pd
+
+
+def box(cx, cy, w, h):
+    return [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2],
+            [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]]
+
+
+def ln(text, cx, cy, w=40, h=20, conf=0.95):
+    return {"text": text, "confidence": conf, "box": box(cx, cy, w, h)}
+
+
+W, H = 1000, 800
+
+
+def synthetic_plan():
+    """A plan with a horizontal chain, an outer total, a vertical chain, title block and rooms."""
+    return [
+        # horizontal chain above the plan, row y=100
+        ln("1.50", 150, 100), ln("4.00", 260, 100), ln("4.00", 370, 100), ln("1.50", 480, 100),
+        # outer total on its own row, y=60
+        ln("8.00", 315, 60),
+        # vertical chain at the left, tall narrow boxes at x=50
+        ln("1.10", 50, 300, w=20, h=60), ln("4.30", 50, 380, w=20, h=60), ln("4.00", 50, 460, w=20, h=60),
+        # title block on the right edge: no d.dd numbers, Thai office names
+        ln("สถาปนิก", 950, 500, w=100), ln("A-04", 950, 550), ln("2558", 950, 600), ln("21", 950, 650),
+        # Thai room labels inside the drawing area
+        ln("ห้องนอน 1", 300, 250, w=100), ln("ห้องน้ำ", 400, 520, w=100, conf=0.9),
+    ]
+
+
+def test_dimension_numbers_parses_dimension_shaped_text_only():
+    lines = [
+        ln("1.50", 0, 0),
+        ln("1,50", 0, 0),          # comma decimal
+        ln("1.50 ม.", 0, 0),       # trailing unit
+        ln("1.50m", 0, 0),
+        ln("๔.๐๐", 0, 0),          # Thai digits
+        ln("A-04", 0, 0),
+        ln("2558", 0, 0),
+        ln("21", 0, 0),
+        ln("0.20", 0, 0),          # below 0.30 m
+        ln("45.00", 0, 0),         # above 40 m
+        ln("3.00", 0, 0, conf=0.5),  # low confidence
+    ]
+    values = sorted(d.value for d in pd.dimension_numbers(lines))
+    assert values == [1.5, 1.5, 1.5, 1.5, 4.0]
+
+
+def test_dimension_numbers_range_bounds_are_inclusive():
+    values = sorted(d.value for d in pd.dimension_numbers([ln("0.30", 0, 0), ln("40.00", 0, 0)]))
+    assert values == [0.3, 40.0]
+
+
+def test_dimension_numbers_marks_tall_boxes_vertical():
+    dims = pd.dimension_numbers([ln("4.30", 50, 380, w=20, h=60), ln("4.00", 260, 100)])
+    by_value = {d.value: d for d in dims}
+    assert by_value[4.3].vertical is True
+    assert by_value[4.0].vertical is False
+    assert by_value[4.0].cx == 260 and by_value[4.0].cy == 100
+    assert by_value[4.0].w == 40 and by_value[4.0].h == 20
+
+
+def test_drawing_area_is_padded_dim_bbox_clipped_to_image():
+    lines = synthetic_plan()
+    dims = pd.dimension_numbers(lines)
+    x0, y0, x1, y1 = pd.drawing_area(lines, dims, W, H)
+    # dim bbox: x 40..500, y 50..490; pad 8% of 1000 = 80 in x, 8% of 800 = 64 in y
+    assert (x0, y0) == (0, 0)  # 40 - 80 clipped to 0; 50 - 64 clipped to 0
+    assert x1 == 580 and y1 == 490 + 64
+    assert x1 <= W and y1 <= H
+
+
+def test_drawing_area_with_fewer_than_three_dims_is_the_whole_image():
+    lines = [ln("1.50", 150, 100), ln("4.00", 260, 100)]
+    assert pd.drawing_area(lines, pd.dimension_numbers(lines), W, H) == (0, 0, W, H)
+
+
+def test_chains_group_rows_and_columns_in_order():
+    dims = pd.dimension_numbers(synthetic_plan())
+    chains = pd.chains(dims)
+    assert [c.values for c in chains["x"]] == [[8.0], [1.5, 4.0, 4.0, 1.5]]  # top row first
+    assert [c.values for c in chains["y"]] == [[1.1, 4.3, 4.0]]              # top to bottom
+    assert chains["x"][1].position == 100   # cy of the row
+    assert chains["y"][0].position == 50    # cx of the column
+
+
+def test_chain_positions_and_spans():
+    chains = pd.chains(pd.dimension_numbers(synthetic_plan()))
+    main = chains["x"][1]
+    assert main.position == 100                    # cy of the row
+    assert main.span_px == (130, 500)              # left edge of first to right edge of last
+    column = chains["y"][0]
+    assert column.position == 50                   # cx of the column
+    assert column.span_px == (270, 490)            # top of first box to bottom of last
+
+
+def test_total_matching_a_sub_run_is_detected():
+    summary = pd.axis_summary(pd.chains(pd.dimension_numbers(synthetic_plan())))
+    x = summary["x"]
+    assert x["segments"] == [1.5, 4.0, 4.0, 1.5]
+    assert x["total"] == 8.0      # 8.00 equals 4.00 + 4.00 inside the longer chain
+    assert x["outer"] == 11.0     # longest span: 1.50 + 4.00 + 4.00 + 1.50
+    y = summary["y"]
+    assert y["segments"] == [1.1, 4.3, 4.0]
+    assert y["total"] == 9.4      # no single total matches; fall back to the segment sum
+    assert y["outer"] == 9.4
+
+
+def test_axis_summary_handles_no_chains():
+    assert pd.axis_summary({"x": [], "y": []}) == {
+        "x": {"segments": [], "total": None, "outer": None},
+        "y": {"segments": [], "total": None, "outer": None},
+    }
+
+
+def test_split_labels_drops_title_block_and_keeps_room_labels():
+    lines = synthetic_plan()
+    area = pd.drawing_area(lines, pd.dimension_numbers(lines), W, H)
+    kept, dropped = pd.split_labels(lines, area)
+    assert [k["text"] for k in kept] == ["ห้องนอน 1", "ห้องน้ำ"]
+    assert dropped == 1           # สถาปนิก; A-04, 2558 and 21 are not Thai and never count
+    assert kept[1]["confidence"] == 0.9
+
+
+def test_split_labels_dedupes_and_caps_at_thirty():
+    lines = [ln(f"ห้อง {i % 40}", 300, 200) for i in range(40)]
+    kept, _ = pd.split_labels(lines, (0, 0, W, H))
+    texts = [k["text"] for k in kept]
+    assert len(kept) == 30                # capped at 30 of 40 distinct labels
+    assert len(texts) == len(set(texts))  # no duplicates kept
+    dup = [ln(f"ห้อง {i}", 300, 200) for i in range(5)] * 2
+    assert [k["text"] for k in pd.split_labels(dup, (0, 0, W, H))[0]] == [f"ห้อง {i}" for i in range(5)]
+
+
+def test_hint_text_contains_chains_and_stays_within_cap():
+    lines = synthetic_plan()
+    dims = pd.dimension_numbers(lines)
+    area = pd.drawing_area(lines, dims, W, H)
+    kept, _ = pd.split_labels(lines, area)
+    text = pd.dims_hint_text(pd.axis_summary(pd.chains(dims)), kept)
+    assert "1.50 | 4.00 | 4.00 | 1.50" in text
+    assert "รวม 11.00" in text and "8.00" in text
+    assert "1.10 | 4.30 | 4.00" in text
+    assert ".." not in text  # each axis sentence ends with exactly one period
+    assert "ห้องนอน 1" in text
+    assert pd.DIMS_INSTRUCTION in text
+    assert len(text) <= pd.DIMS_MAX_CHARS == 1200
+
+
+def test_hint_text_cap_holds_for_many_labels_and_dims():
+    lines = synthetic_plan() + [ln(f"{i % 9 + 1}.00", 20 + i * 45, 100) for i in range(20)]
+    lines += [ln("ห้องทดสอบยาว" * 8 + str(i), 300, 200) for i in range(30)]
+    dims = pd.dimension_numbers(lines)
+    kept, _ = pd.split_labels(lines, (0, 0, W, H))
+    text = pd.dims_hint_text(pd.axis_summary(pd.chains(dims)), kept)
+    assert len(text) <= 1200
+    assert pd.DIMS_INSTRUCTION in text
+
+
+def test_thai_digits_are_parsed_inside_chains():
+    lines = [ln("๑.๕๐", 150, 100), ln("๔.๐๐", 260, 100), ln("๔.๐๐", 370, 100), ln("๑.๕๐", 480, 100)]
+    summary = pd.axis_summary(pd.chains(pd.dimension_numbers(lines)))
+    assert summary["x"]["segments"] == [1.5, 4.0, 4.0, 1.5]
