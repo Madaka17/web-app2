@@ -528,6 +528,9 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     key = os.environ.get("TOKENME_API_KEY", "").strip()
     if not key:
         raise PlanError("config")
+    # The flag is read here and again at submit (plan_cache_key). A known narrow race:
+    # if it changed between the two, a read could be cached under the wrong key. This is
+    # acceptable because PLAN_OCR_HINTS is process config that does not change at runtime.
     hints = None  # None: OCR is off, so there are no hints and no override
     if ocr is not None or ocr_enabled():
         hints, ocr_status = _ocr_hints_for(image, ocr)
@@ -694,7 +697,7 @@ class PlanJobs:
                     os.unlink(tmp)
 
     def submit(self, image: bytes, mime: str, client: str) -> dict:
-        digest = plan_cache_key(image)
+        digest = plan_cache_key(image)  # reads the OCR flag too; see the note in read_plan
         with self._lock:
             now = self._now()
             for jid in [j for j, v in self._jobs.items() if now - v["created"] > JOB_TTL_S]:

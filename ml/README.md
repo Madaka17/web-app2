@@ -589,6 +589,11 @@ fetch it by hand, run `python fetch_ocr.py` from `ml/`.
 
 Set `PLAN_OCR_AUTOFETCH=0` to turn off the automatic download in both places.
 
+The auto-fetch in `npm run dev` and `deploy/start-public.cmd` reads only the real process
+environment, not `ml/.env` or the repo-root `.env`. If you set `PLAN_OCR_HINTS=1` only in
+`.env`, the API turns OCR on but the model is not downloaded, so run `python fetch_ocr.py`
+from `ml/` once.
+
 When the API starts it logs exactly one line saying whether OCR is on:
 
 ```

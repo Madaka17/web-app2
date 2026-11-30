@@ -1048,8 +1048,7 @@ def test_cache_key_differs_between_ocr_on_and_off(monkeypatch):
     assert pr.CACHE_VERSION == 4
 
 
-def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path=None):
-    tmp_path = tmp_path or _tmpdir()
+def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
     cache_file = tmp_path / "plan_reads.json"
     calls = []
     monkeypatch.setenv("PLAN_OCR_HINTS", "1")
