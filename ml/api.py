@@ -624,7 +624,7 @@ def plan_read_status(job_id: str):
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not ocr_enabled():
-        logging.info("plan OCR disabled (set PLAN_OCR_HINTS=1 to enable)")
+        logging.info("plan OCR disabled (PLAN_OCR_HINTS=0)")
     else:
         ocr_ok, ocr_detail = plan_ocr.status()
         if ocr_ok:

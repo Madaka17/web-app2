@@ -405,7 +405,7 @@ _REAL_OCR_AVAILABLE = plan_ocr.available
 def _no_ocr_model(monkeypatch):
     """The OCR model is off unless a test turns it back on, so no test loads it by accident."""
     monkeypatch.setattr(plan_ocr, "available", lambda: False)
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # OCR is off by default
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # OCR is on by default; the model is stubbed unavailable here
 
 
 def test_parse_raw_returns_the_unclean_dict():
@@ -1010,10 +1010,10 @@ def test_concurrent_reads_with_nothing_pending_submit_once_each(ocr_gate):
     assert call.call_count == 2
 
 
-# ---- PLAN_OCR_HINTS: OCR is off unless the flag is "1" (or OCR is injected) ----
+# ---- PLAN_OCR_HINTS: OCR is on unless the flag is exactly "0" (or OCR is injected) ----
 
-def test_ocr_enabled_only_for_exact_1(monkeypatch):
-    for value, expected in [(None, False), ("", False), ("0", False), ("true", False), ("1", True)]:
+def test_ocr_enabled_unless_flag_is_exactly_0(monkeypatch):
+    for value, expected in [(None, True), ("", True), ("1", True), ("true", True), ("0", False), (" 0 ", False)]:
         if value is None:
             monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
         else:
@@ -1021,11 +1021,18 @@ def test_ocr_enabled_only_for_exact_1(monkeypatch):
         assert pr.ocr_enabled() is expected, value
 
 
-def test_flag_off_by_default_skips_ocr_entirely(monkeypatch):
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+def test_default_on_without_the_model_reads_with_the_ai_only(monkeypatch):
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)  # the autouse fixture makes the model unavailable
+    result, call = _read_ocr(None, IN_RANGE)
+    assert result["sources"]["ocr"] == "unavailable"
+    assert pr.HINT_HEADER not in _sent_prompt(call)
+
+
+def test_flag_0_skips_ocr_entirely(monkeypatch):
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
 
     def must_not_run(*args, **kwargs):
-        raise AssertionError("OCR ran with PLAN_OCR_HINTS unset")
+        raise AssertionError("OCR ran with PLAN_OCR_HINTS=0")
 
     with mock.patch.object(plan_ocr, "available", return_value=True), \
             mock.patch.object(plan_ocr, "read_lines", side_effect=must_not_run), \
@@ -1044,9 +1051,9 @@ def test_injected_ocr_runs_even_with_flag_off(monkeypatch):
 
 
 def test_cache_key_differs_between_ocr_on_and_off(monkeypatch):
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
     off = pr.plan_cache_key(PNG)
-    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
+    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
     on = pr.plan_cache_key(PNG)
     assert off != on
     assert pr.CACHE_VERSION == 6
@@ -1055,10 +1062,9 @@ def test_cache_key_differs_between_ocr_on_and_off(monkeypatch):
 def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
     cache_file = tmp_path / "plan_reads.json"
     calls = []
-    monkeypatch.setenv("PLAN_OCR_HINTS", "1")
     first = PlanJobs(reader=_counting_reader(calls), cache_file=cache_file)
     assert wait(first, first.submit(b"plan", "image/png", "1.1.1.1")["job_id"])["status"] == "done"
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
     second = PlanJobs(reader=_counting_reader(calls), cache_file=cache_file)
     submitted = second.submit(b"plan", "image/png", "1.1.1.1")
     assert submitted["status"] == "pending"  # a miss: the OCR-on entry is not reused
@@ -1291,7 +1297,7 @@ def test_crop_failure_gives_the_full_image_and_one_warning():
 
 
 def test_ocr_off_sends_only_the_ai_copy_of_the_full_upload(monkeypatch):
-    monkeypatch.delenv("PLAN_OCR_HINTS", raising=False)
+    monkeypatch.setenv("PLAN_OCR_HINTS", "0")
     page = _noisy_jpeg(3200, 2000)
     result, call = _read_with_key(page, "image/jpeg", None)
     assert "crop" not in result["sources"]

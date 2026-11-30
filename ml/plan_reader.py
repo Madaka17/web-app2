@@ -460,15 +460,21 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
 
 
 def ocr_enabled() -> bool:
-    """True only when PLAN_OCR_HINTS is exactly "1". Off by default: OCR hints did not help on real plans.
+    """True unless PLAN_OCR_HINTS is exactly "0". On by default since 2026-12-01 (full-resolution OCR).
 
+    Any other value, or unset, enables OCR. Whether OCR actually runs also needs the model
+    (plan_ocr.available()); without it the read goes ahead with the AI only.
     Read on every call, not at import, so tests can monkeypatch the environment.
     """
-    return os.environ.get("PLAN_OCR_HINTS", "").strip() == "1"
+    return os.environ.get("PLAN_OCR_HINTS", "").strip() != "0"
 
 
 def plan_cache_key(image: bytes) -> str:
-    """Cache key for one read. The OCR flag is part of it, so OCR-on and OCR-off reads never share an entry."""
+    """Cache key for one read. The OCR flag is part of it, so OCR-on and OCR-off reads never share an entry.
+
+    Note: the default path is now ":ocr". Old ":no-ocr" entries were made with OCR off, which is
+    what PLAN_OCR_HINTS=0 gives now, so they stay correct and are never served for default reads.
+    """
     return hashlib.sha256(image).hexdigest() + (":ocr" if ocr_enabled() else ":no-ocr")
 
 
