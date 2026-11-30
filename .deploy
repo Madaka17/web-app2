@@ -1,0 +1,3 @@
+# deploy targets: host | command (Mac deploy script)
+# pi: pull, then rebuild and restart the API and the site (openplot.bkksmartstreet.com)
+pi | cd /mnt/ssd/apps/openplot && git pull --ff-only && docker compose -f /mnt/ssd/home-stack/docker-compose.yml up -d --build openplot-api openplot-web
