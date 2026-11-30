@@ -99,7 +99,7 @@ MAX_PENDING = 10
 CACHE_SIZE = 200
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
@@ -446,6 +446,19 @@ def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
     return out, sources
 
 
+def ocr_enabled() -> bool:
+    """True only when PLAN_OCR_HINTS is exactly "1". Off by default: OCR hints did not help on real plans.
+
+    Read on every call, not at import, so tests can monkeypatch the environment.
+    """
+    return os.environ.get("PLAN_OCR_HINTS", "").strip() == "1"
+
+
+def plan_cache_key(image: bytes) -> str:
+    """Cache key for one read. The OCR flag is part of it, so OCR-on and OCR-off reads never share an entry."""
+    return hashlib.sha256(image).hexdigest() + (":ocr" if ocr_enabled() else ":no-ocr")
+
+
 def _expire(resp, expired: threading.Event) -> None:
     """Watchdog: mark the read as past its deadline and wake a thread blocked in recv."""
     expired.set()
@@ -515,8 +528,12 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     key = os.environ.get("TOKENME_API_KEY", "").strip()
     if not key:
         raise PlanError("config")
-    hints, ocr_status = _ocr_hints_for(image, ocr)
-    paragraph = hint_text(hints)
+    hints = None  # None: OCR is off, so there are no hints and no override
+    if ocr is not None or ocr_enabled():
+        hints, ocr_status = _ocr_hints_for(image, ocr)
+    else:
+        ocr_status = "disabled"
+    paragraph = hint_text(hints) if hints is not None else ""
     prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
     b64 = base64.b64encode(image).decode()
     body = json.dumps({
@@ -606,7 +623,10 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
     else:
         log.info("plan read: ok in %.0fs, %d chars", time.monotonic() - start, len(text))
     raw = parse_raw(text)  # empty text raises PlanError("unreadable")
-    raw, sources = apply_hints(raw, hints)
+    if hints is None:
+        sources = {"floor_sizes": "ai", "ocr_lines": 0, "floor_override": []}
+    else:
+        raw, sources = apply_hints(raw, hints)
     result = clean(raw)
     result["sources"] = {**sources, "ocr": ocr_status}
     return result
@@ -674,7 +694,7 @@ class PlanJobs:
                     os.unlink(tmp)
 
     def submit(self, image: bytes, mime: str, client: str) -> dict:
-        digest = hashlib.sha256(image).hexdigest()
+        digest = plan_cache_key(image)
         with self._lock:
             now = self._now()
             for jid in [j for j, v in self._jobs.items() if now - v["created"] > JOB_TTL_S]:

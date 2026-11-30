@@ -38,7 +38,7 @@ from decision import components, decide, wqs
 from estate import ESTATE_TYPES, IN_ESTATE, OUT_ESTATE
 from explain import ensemble_shap, group_shap
 import plan_ocr
-from plan_reader import PlanError, PlanJobs, decode_image, load_env
+from plan_reader import PlanError, PlanJobs, decode_image, load_env, ocr_enabled
 from prepare_data import CATEGORICAL, EARTH_M, GEO_RADII_M, _squash, add_features, to_price
 
 HERE = Path(__file__).parent
@@ -623,12 +623,15 @@ def plan_read_status(job_id: str):
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    ocr_ok, ocr_detail = plan_ocr.status()
-    if ocr_ok:
-        logging.info("plan OCR ready (OpenThai 2.1, %s)", ocr_detail)
+    if not ocr_enabled():
+        logging.info("plan OCR disabled (set PLAN_OCR_HINTS=1 to enable)")
     else:
-        logging.warning(
-            "plan OCR unavailable: %s; floor-plan reads use the AI only. Run: python fetch_ocr.py",
-            ocr_detail,
-        )
+        ocr_ok, ocr_detail = plan_ocr.status()
+        if ocr_ok:
+            logging.info("plan OCR ready (OpenThai 2.1, %s)", ocr_detail)
+        else:
+            logging.warning(
+                "plan OCR unavailable: %s; floor-plan reads use the AI only. Run: python fetch_ocr.py",
+                ocr_detail,
+            )
     app.run(host="127.0.0.1", port=3030, debug=False)
