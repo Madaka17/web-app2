@@ -507,11 +507,12 @@ def _image_size(image: bytes, lines: list[dict]) -> tuple[float, float]:
 
 def _dims_info(image: bytes, lines: list[dict]) -> dict:
     """Dimension numbers, axis chains and drawing-area Thai labels from the OCR lines."""
-    dims = pd.dimension_numbers(lines)
     img_w, img_h = _image_size(image, lines)
+    dims = pd.floor_plan_dims(lines, pd.dimension_numbers(lines), img_w, img_h)
     area = pd.drawing_area(lines, dims, img_w, img_h)
     labels, dropped = pd.split_labels(lines, area)
-    return {"dims": dims, "summary": pd.axis_summary(pd.chains(dims)),
+    ref = ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2)
+    return {"dims": dims, "summary": pd.axis_summary(pd.chains(dims), ref=ref),
             "labels": labels, "labels_dropped": dropped}
 
 

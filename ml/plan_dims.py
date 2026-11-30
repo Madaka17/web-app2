@@ -2,10 +2,13 @@
 
 Real Thai architectural plans do not write "W x L". Sizes sit on dimension lines as chains of
 single numbers ("1.50 | 4.00 | 4.00 | 1.50"), with the vertical chains rotated. This module
-finds those numbers, groups them into chains, picks one segment chain and one total per axis,
-and writes a Thai hint paragraph. It also drops title-block text outside the drawing.
+finds those numbers, groups them into chains, and reports every chain on each axis (up to
+MAX_CHAINS, outermost first). It also picks the floor plan when a page holds two drawings
+side by side, drops Thai notes that are not room names, and writes a Thai hint paragraph.
 
 Words used below:
+  chain     one row (x) or column (y) of numbers, or a run of consecutive values inside one
+            that a total matches
   segments  the chain with the most values on an axis (the detailed grid spacing)
   outer     the sum of the chain with the longest span (the overall length)
   total     a single-value chain (or the largest value) that equals a run of two or more
@@ -20,17 +23,23 @@ DIM_CONF = 0.80
 DIM_MIN_M, DIM_MAX_M = 0.30, 40.0
 PAD_FRAC = 0.08
 MIN_DIMS_FOR_AREA = 3
-ROW_TOL = 0.6        # rows and columns: |offset| <= ROW_TOL x median text thickness
-TOTAL_TOL = 0.02     # a total matches a run of values within 2%
+ROW_TOL = 0.6          # rows and columns: |offset| <= ROW_TOL x median text thickness
+GAP_FACTOR = 3.0       # a gap wider than this many median gaps splits a row or column
+CLUSTER_GAP_FRAC = 0.10  # an x gap wider than this share of the image width may separate two drawings
+TOTAL_TOL = 0.02       # a total matches a run of values within 2%
 LABEL_CONF = 0.80
 LABEL_MAX = 30
+MAX_CHAINS = 4         # per axis
 DIMS_MAX_CHARS = 1200
 DIMS_INSTRUCTION = "ใช้ระยะเหล่านี้กำหนดความกว้าง/ยาวของห้องตามเส้นกริด ห้องหนึ่งอาจกินหลายช่อง"
+# Sheet notes that are not room names. A line containing one of these words is dropped.
+NOTE_WORDS = ("ดูแบบ", "แปลน", "รูปตัด", "มาตราส่วน", "แบบขยาย")
 
 _THAI_DIGITS = {0x0E50 + i: str(i) for i in range(10)}
 _UNIT_RE = re.compile(r"(ม\.?|m\.?)$")
 _DIM_RE = re.compile(r"^\d{1,2}\.\d{2}$")
 _THAI_RE = re.compile(r"[฀-๿]")
+_NUMERIC_ONLY_RE = re.compile(r"^[\d๐-๙\s.,:/\-–×xX*+()=]+$")
 
 
 @dataclass(frozen=True)
@@ -87,6 +96,57 @@ def dimension_numbers(lines: list[dict]) -> list[Dim]:
     return out
 
 
+def floor_plan_dims(lines: list[dict], dims: list[Dim], img_w: float, img_h: float) -> list[Dim]:
+    """The dimension numbers of the floor plan when the page holds more than one drawing.
+
+    Numbers are split into clusters where the horizontal gap between neighbours is more than
+    CLUSTER_GAP_FRAC of the image width. Only clusters holding both horizontal and vertical
+    numbers count as drawings. The cluster with the most Thai room labels inside its padded bbox
+    wins; ties go to the larger cluster. Fewer than two drawings returns the input unchanged.
+    """
+    if len(dims) < 2:
+        return dims
+    ds = sorted(dims, key=lambda d: d.cx)
+    clusters = [[ds[0]]]
+    right = ds[0].cx + ds[0].w / 2
+    for d in ds[1:]:
+        if d.cx - d.w / 2 - right > CLUSTER_GAP_FRAC * img_w:
+            clusters.append([d])
+        else:
+            clusters[-1].append(d)
+        right = max(right, d.cx + d.w / 2)
+    # A drawing has dims on both axes: a cluster of only vertical or only horizontal numbers is
+    # part of a drawing, not a drawing of its own.
+    clusters = [c for c in clusters
+                if len(c) >= 2 and any(d.vertical for d in c) and any(not d.vertical for d in c)]
+    if len(clusters) < 2:
+        return dims
+    labels = _label_centres(lines)
+    px, py = PAD_FRAC * img_w, PAD_FRAC * img_h
+
+    def score(cluster: list[Dim]) -> tuple[int, int]:
+        x0 = min(d.cx - d.w / 2 for d in cluster) - px
+        x1 = max(d.cx + d.w / 2 for d in cluster) + px
+        y0 = min(d.cy - d.h / 2 for d in cluster) - py
+        y1 = max(d.cy + d.h / 2 for d in cluster) + py
+        n = sum(1 for (cx, cy) in labels if x0 <= cx <= x1 and y0 <= cy <= y1)
+        return (n, len(cluster))
+
+    return max(clusters, key=score)
+
+
+def _label_centres(lines: list[dict]) -> list[tuple[float, float]]:
+    """Centres of the room-label candidates: Thai, confident, not a sheet note."""
+    out = []
+    for ln in lines:
+        text = " ".join(str(ln.get("text", "")).split())
+        if float(ln.get("confidence", 0.0)) < LABEL_CONF or not _THAI_RE.search(text) or _is_note(text):
+            continue
+        cx, cy, _, _ = _box_stats(ln["box"])
+        out.append((cx, cy))
+    return out
+
+
 def drawing_area(lines: list[dict], dims: list[Dim], img_w: float, img_h: float) -> tuple:
     """(x0, y0, x1, y1) of the plan: the dimension bbox padded by PAD_FRAC, clipped to the image.
 
@@ -103,95 +163,157 @@ def drawing_area(lines: list[dict], dims: list[Dim], img_w: float, img_h: float)
     return (max(0, x0 - px), max(0, y0 - py), min(img_w, x1 + px), min(img_h, y1 + py))
 
 
-def chains(dims: list[Dim]) -> dict:
-    """{"x": [Chain], "y": [Chain]}. x-chains are rows of horizontal numbers, ordered by cx.
-    y-chains are columns of vertical numbers, ordered by cy. Rows and columns are sorted top
-    to bottom and left to right. Every number belongs to one chain, so a lone number is a chain of one.
-    """
-    horiz = sorted((d for d in dims if not d.vertical), key=lambda d: d.cy)
-    vert = sorted((d for d in dims if d.vertical), key=lambda d: d.cx)
-    return {"x": _group_rows(horiz), "y": _group_cols(vert)}
+def _split_on_gaps(groups: list[list[Dim]], along) -> list[list[Dim]]:
+    """Split each group wherever the gap to the next number is over GAP_FACTOR median gaps.
+    along(d) is the coordinate on the chain's axis. The groups are already sorted along it."""
+    gaps = [along(b) - along(a) for g in groups for a, b in zip(g, g[1:])]
+    if not gaps:
+        return groups
+    limit = GAP_FACTOR * _median(gaps)
+    out = []
+    for g in groups:
+        cur = [g[0]]
+        for prev, d in zip(g, g[1:]):
+            if along(d) - along(prev) > limit:
+                out.append(cur)
+                cur = [d]
+            else:
+                cur.append(d)
+        out.append(cur)
+    return out
 
 
-def _group_rows(horiz: list[Dim]) -> list[Chain]:
+def _group_rows(horiz: list[Dim]) -> list[list[Dim]]:
     if not horiz:
         return []
     tol = ROW_TOL * _median([d.h for d in horiz])
     rows: list[list[Dim]] = []
-    for d in horiz:
+    for d in horiz:  # sorted by cy
         if rows and d.cy - rows[-1][0].cy <= tol:
             rows[-1].append(d)
         else:
             rows.append([d])
-    out = []
     for row in rows:
         row.sort(key=lambda d: d.cx)
-        out.append(Chain(values=[d.value for d in row],
-                         position=sum(d.cy for d in row) / len(row),
-                         span_px=(min(d.cx - d.w / 2 for d in row), max(d.cx + d.w / 2 for d in row))))
-    return out
+    return rows
 
 
-def _group_cols(vert: list[Dim]) -> list[Chain]:
+def _group_cols(vert: list[Dim]) -> list[list[Dim]]:
     if not vert:
         return []
     tol = ROW_TOL * _median([d.w for d in vert])
     cols: list[list[Dim]] = []
-    for d in vert:
+    for d in vert:  # sorted by cx
         if cols and d.cx - cols[-1][0].cx <= tol:
             cols[-1].append(d)
         else:
             cols.append([d])
-    out = []
     for col in cols:
         col.sort(key=lambda d: d.cy)
-        out.append(Chain(values=[d.value for d in col],
-                         position=sum(d.cx for d in col) / len(col),
-                         span_px=(min(d.cy - d.h / 2 for d in col), max(d.cy + d.h / 2 for d in col))))
-    return out
+    return cols
+
+
+def chains(dims: list[Dim]) -> dict:
+    """{"x": [Chain], "y": [Chain]}. x-chains are rows of horizontal numbers, ordered by cx.
+    y-chains are columns of vertical numbers, ordered by cy. Rows and columns are sorted top
+    to bottom and left to right. Every number belongs to one chain, so a lone number is a chain of one.
+    A row or column is split where a gap is over GAP_FACTOR median gaps.
+    """
+    rows = _split_on_gaps(_group_rows(sorted((d for d in dims if not d.vertical), key=lambda d: d.cy)),
+                          along=lambda d: d.cx)
+    cols = _split_on_gaps(_group_cols(sorted((d for d in dims if d.vertical), key=lambda d: d.cx)),
+                          along=lambda d: d.cy)
+    return {"x": [_chain_of(g, horizontal=True) for g in rows],
+            "y": [_chain_of(g, horizontal=False) for g in cols]}
+
+
+def _chain_of(group: list[Dim], horizontal: bool) -> Chain:
+    if horizontal:
+        return Chain(values=[d.value for d in group],
+                     position=sum(d.cy for d in group) / len(group),
+                     span_px=(min(d.cx - d.w / 2 for d in group), max(d.cx + d.w / 2 for d in group)))
+    return Chain(values=[d.value for d in group],
+                 position=sum(d.cx for d in group) / len(group),
+                 span_px=(min(d.cy - d.h / 2 for d in group), max(d.cy + d.h / 2 for d in group)))
 
 
 def _span_len(c: Chain) -> float:
     return c.span_px[1] - c.span_px[0]
 
 
-def _axis(cs: list[Chain]) -> dict:
+def _axis(cs: list[Chain], ref: float | None) -> dict:
     if not cs:
-        return {"segments": [], "total": None, "outer": None}
+        return {"segments": [], "total": None, "outer": None, "chains": []}
     seg = max(cs, key=lambda c: (len(c.values), _span_len(c)))
     outer = max(cs, key=_span_len)
     segments = [round(v, 2) for v in seg.values]
 
-    # Runs of two or more adjacent values from any chain, summed.
-    runs = []
+    # Candidate totals: each single-value chain, and the largest value on the axis.
+    candidates = [c.values[0] for c in cs if len(c.values) == 1]
+    candidates.append(max(v for c in cs for v in c.values))
+    # Runs of two or more adjacent values, summed, with the candidate each one matches.
+    runs = []  # (chain, i, j, sum)
     for c in cs:
         vs = c.values
         for i in range(len(vs)):
             for j in range(i + 2, len(vs) + 1):
-                runs.append(sum(vs[i:j]))
-    # Candidates: each single-value chain, and the largest value on the axis. The largest
-    # matching candidate wins.
-    candidates = [c.values[0] for c in cs if len(c.values) == 1]
-    candidates.append(max(v for c in cs for v in c.values))
+                runs.append((c, i, j, sum(vs[i:j])))
+
+    def matches(s: float) -> bool:
+        return any(abs(s - cand) <= TOTAL_TOL * cand for cand in candidates)
+
     total = None
     for cand in sorted(set(candidates), reverse=True):
-        if any(abs(r - cand) <= TOTAL_TOL * cand for r in runs):
+        if any(abs(r[3] - cand) <= TOTAL_TOL * cand for r in runs):
             total = round(cand, 2)
             break
     if total is None:
         total = round(sum(segments), 2)
-    return {"segments": segments, "total": total, "outer": round(sum(outer.values), 2)}
+
+    # Every chain, plus each proper run that a total matches. A run is a chain in its own right,
+    # which is how a grid sub-chain inside a merged row is still reported.
+    everything = list(cs)
+    seen = {(tuple(c.values), round(c.position, 1)) for c in cs}
+    for c, i, j, s in runs:
+        if (i, j) == (0, len(c.values)) or not matches(s):
+            continue
+        key = (tuple(c.values[i:j]), round(c.position, 1))
+        if key not in seen:
+            seen.add(key)
+            everything.append(Chain(values=c.values[i:j], position=c.position, span_px=c.span_px))
+
+    # Keep the MAX_CHAINS longest, then list them outermost first (farthest from the drawing).
+    kept = sorted(everything, key=lambda c: (len(c.values), _span_len(c)), reverse=True)[:MAX_CHAINS]
+    if ref is not None:
+        kept.sort(key=lambda c: (-abs(c.position - ref), -len(c.values)))
+    else:
+        kept.sort(key=lambda c: c.position)
+    out_chains = [{"values": [round(v, 2) for v in c.values], "sum": round(sum(c.values), 2),
+                   "position": round(c.position, 1)} for c in kept]
+    return {"segments": segments, "total": total,
+            "outer": round(sum(outer.values), 2), "chains": out_chains}
 
 
-def axis_summary(chain_map: dict) -> dict:
-    """{"x": {segments, total, outer}, "y": {...}} from chains(). See the module docstring."""
-    return {"x": _axis(chain_map.get("x", [])), "y": _axis(chain_map.get("y", []))}
+def axis_summary(chain_map: dict, ref: tuple[float, float] | None = None) -> dict:
+    """{"x": {segments, total, outer, chains}, "y": {...}} from chains().
+
+    ref is the drawing's centre (cx, cy). Chains are listed outermost first by distance from it;
+    without ref they are listed by position. Each entry of "chains" is {values, sum, position}.
+    """
+    rx, ry = (ref if ref is not None else (None, None))
+    return {"x": _axis(chain_map.get("x", []), ry),
+            "y": _axis(chain_map.get("y", []), rx)}
+
+
+def _is_note(text: str) -> bool:
+    return any(w in text for w in NOTE_WORDS) or bool(_NUMERIC_ONLY_RE.match(text))
 
 
 def split_labels(lines: list[dict], area: tuple) -> tuple[list[dict], int]:
-    """(kept, dropped). Kept: Thai lines at confidence >= LABEL_CONF whose centre is inside
-    the drawing area, deduped by text, at most LABEL_MAX. Dropped: Thai lines of that confidence
-    outside the area (the title block). Lines without Thai text are ignored.
+    """(kept, dropped). Kept: Thai lines at confidence >= LABEL_CONF whose centre is inside the
+    drawing area, that are not sheet notes, deduped by text, at most LABEL_MAX.
+    Dropped: Thai lines of that confidence that are outside the area (the title block) or are
+    sheet notes (NOTE_WORDS, or digits and symbols only). Lines without Thai text are ignored.
     """
     x0, y0, x1, y1 = area
     kept, seen, dropped = [], set(), 0
@@ -200,7 +322,7 @@ def split_labels(lines: list[dict], area: tuple) -> tuple[list[dict], int]:
         if float(ln.get("confidence", 0.0)) < LABEL_CONF or not _THAI_RE.search(text):
             continue
         cx, cy, _, _ = _box_stats(ln["box"])
-        if not (x0 <= cx <= x1 and y0 <= cy <= y1):
+        if not (x0 <= cx <= x1 and y0 <= cy <= y1) or _is_note(text):
             dropped += 1
             continue
         if text in seen or len(kept) >= LABEL_MAX:
@@ -210,37 +332,51 @@ def split_labels(lines: list[dict], area: tuple) -> tuple[list[dict], int]:
     return kept, dropped
 
 
-def _axis_line(label: str, s: dict) -> str:
-    if not s["segments"]:
+def _chain_text(n: int, c: dict) -> str:
+    return f"ชุดที่ {n}: " + " | ".join(f"{v:.2f}" for v in c["values"]) + f" (รวม {c['sum']:.2f})"
+
+
+def _axis_text(label: str, chains_kept: list[dict], total) -> str:
+    if not chains_kept and total is None:
         return ""
-    text = f"{label}: " + " | ".join(f"{v:.2f}" for v in s["segments"]) + " ม."
-    if s["outer"] is not None:
-        text += f" (รวม {s['outer']:.2f} ม.)"
-    if s["total"] is not None:
-        text += f"; ระยะรวม {s['total']:.2f} ม."
+    text = f"{label}: " + "; ".join(_chain_text(i + 1, c) for i, c in enumerate(chains_kept))
+    if total is not None:
+        text += f"; ระยะรวม {total:.2f} ม."
     return text if text.endswith(".") else text + "."
 
 
 def dims_hint_text(summary: dict, labels: list[dict]) -> str:
-    """Thai hint paragraph for the prompt, at most DIMS_MAX_CHARS. Labels are dropped first."""
-    chain_part = " ".join(p for p in (
-        _axis_line("เส้นบอกระยะแนวนอน (ซ้าย→ขวา)", summary["x"]),
-        _axis_line("เส้นบอกระยะแนวตั้ง (บน→ล่าง)", summary["y"]),
-    ) if p)
-    if not chain_part and not labels:
-        return ""
-    kept = list(labels)
-    while True:
-        parts = [chain_part] if chain_part else []
-        if kept:
-            parts.append("ชื่อห้องในแบบ: " + ", ".join(lbl["text"] for lbl in kept) + ".")
+    """Thai hint paragraph for the prompt, at most DIMS_MAX_CHARS.
+
+    Each axis lists its chains (values and sum), outermost first. Over the cap, Thai room labels
+    go first, then the shortest chains one at a time. The instruction line is always kept.
+    """
+    labels_kept = list(labels)
+    chains_kept = {"x": list(summary["x"].get("chains", [])), "y": list(summary["y"].get("chains", []))}
+    labels_axis = {"x": "เส้นบอกระยะแนวนอน (ซ้าย→ขวา)", "y": "เส้นบอกระยะแนวตั้ง (บน→ล่าง)"}
+
+    def render() -> str:
+        parts = [_axis_text(labels_axis[a], chains_kept[a], summary[a].get("total")) for a in ("x", "y")]
+        parts = [p for p in parts if p]
+        if labels_kept:
+            parts.append("ชื่อห้องในแบบ: " + ", ".join(lbl["text"] for lbl in labels_kept) + ".")
+        if not parts:
+            return ""
         parts.append(DIMS_INSTRUCTION)
-        text = " ".join(parts)
-        if len(text) <= DIMS_MAX_CHARS or not kept:
-            break
-        kept.pop()
+        return " ".join(parts)
+
+    text = render()
+    while len(text) > DIMS_MAX_CHARS:
+        if labels_kept:
+            labels_kept.pop()
+        else:
+            shortest = min(((a, i) for a in ("x", "y") for i in range(len(chains_kept[a]))),
+                           key=lambda ai: len(chains_kept[ai[0]][ai[1]]["values"]), default=None)
+            if shortest is None:
+                break
+            del chains_kept[shortest[0]][shortest[1]]
+        text = render()
     if len(text) > DIMS_MAX_CHARS:
         room = DIMS_MAX_CHARS - len(DIMS_INSTRUCTION) - 1
-        chain_part = chain_part[:room].rstrip()
-        text = f"{chain_part} {DIMS_INSTRUCTION}"
+        text = text[:room].rstrip() + " " + DIMS_INSTRUCTION
     return text

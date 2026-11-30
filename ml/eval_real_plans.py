@@ -31,10 +31,10 @@ COST_PER_CALL = 0.02
 MAX_CALLS = 16
 MAX_RUNS = 2
 PLAN_PREFIX = "upload_"
-# Outdoor areas, matched as substrings of the room name. Excluded from the returned rooms when
-# scoring indoor-only error. ซักล้าง (laundry) is left out on purpose: it is ambiguous, and it
-# is usually a covered room inside the house, so it stays counted as indoor.
-OUTDOOR_KEYWORDS = ("จอด", "เฉลียง", "ระเบียง", "ลาน")
+# Outdoor areas, matched as substrings of the room name. Returned rooms with these names are
+# left out when scoring indoor-only error. ซักล้าง (laundry) is outdoor, as truth.json marks it;
+# the truth side of indoor error uses each room's own kind field.
+OUTDOOR_KEYWORDS = ("จอด", "เฉลียง", "ระเบียง", "ลาน", "ซักล้าง")
 
 
 def is_outdoor(name: str) -> bool:
@@ -176,8 +176,11 @@ def run_offline(plans: list[tuple[str, Path]], ocr=None) -> None:
         para, info = pr.ocr_paragraph(image, lines, pr.ocr_hints(lines))
         s = info["summary"]
         print(f"== {name}: {len(lines)} OCR lines, {len(info['dims'])} dimension numbers")
-        print(f"   x (left to right): {_fmt(s['x']['segments'])}  total {s['x']['total']}  outer {s['x']['outer']}")
-        print(f"   y (top to bottom): {_fmt(s['y']['segments'])}  total {s['y']['total']}  outer {s['y']['outer']}")
+        for axis, label in (("x", "x (left to right)"), ("y", "y (top to bottom)")):
+            a = s[axis]
+            print(f"   {label}: total {a['total']}  outer {a['outer']}  segments {_fmt(a['segments'])}")
+            for i, c in enumerate(a["chains"], 1):
+                print(f"     chain {i} at {c['position']}: {_fmt(c['values'])}  (sum {c['sum']:.2f})")
         print(f"   labels kept {len(info['labels'])}, dropped {info['labels_dropped']}")
         print(f"   hint: {para}")
 

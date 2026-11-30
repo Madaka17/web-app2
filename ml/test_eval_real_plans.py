@@ -24,9 +24,9 @@ RETURNED = [rm("ห้องนอน 1", 4, 4.5), rm("ห้องน้ำ", 2
 
 
 def test_outdoor_keywords_mark_carport_porch_terrace_and_yard():
-    for name in ("ที่จอดรถ", "เฉลียงหน้า", "ระเบียง", "ลานหน้าบ้าน"):
+    for name in ("ที่จอดรถ", "เฉลียงหน้า", "ระเบียง", "ลานหน้าบ้าน", "ซักล้าง", "โรงจอดรถ"):
         assert ev.is_outdoor(name), name
-    for name in ("ห้องนอน 1", "ห้องน้ำ", "ห้องซักล้าง"):  # ซักล้าง stays indoor: see OUTDOOR_KEYWORDS
+    for name in ("ห้องนอน 1", "ห้องน้ำ", "ทางเดิน"):
         assert not ev.is_outdoor(name), name
 
 

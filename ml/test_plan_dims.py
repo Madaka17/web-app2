@@ -115,8 +115,8 @@ def test_total_matching_a_sub_run_is_detected():
 
 def test_axis_summary_handles_no_chains():
     assert pd.axis_summary({"x": [], "y": []}) == {
-        "x": {"segments": [], "total": None, "outer": None},
-        "y": {"segments": [], "total": None, "outer": None},
+        "x": {"segments": [], "total": None, "outer": None, "chains": []},
+        "y": {"segments": [], "total": None, "outer": None, "chains": []},
     }
 
 
@@ -168,3 +168,82 @@ def test_thai_digits_are_parsed_inside_chains():
     lines = [ln("๑.๕๐", 150, 100), ln("๔.๐๐", 260, 100), ln("๔.๐๐", 370, 100), ln("๑.๕๐", 480, 100)]
     summary = pd.axis_summary(pd.chains(pd.dimension_numbers(lines)))
     assert summary["x"]["segments"] == [1.5, 4.0, 4.0, 1.5]
+
+
+# --- fix round: all chains, gap split, floor-plan cluster, sheet notes ---
+
+def test_axis_summary_carries_every_chain_outer_to_inner():
+    lines = synthetic_plan()
+    summary = pd.axis_summary(pd.chains(pd.dimension_numbers(lines)), ref=(500, 800))
+    x = summary["x"]["chains"]
+    assert x[0]["values"] == [8.0] and x[0]["sum"] == 8.0          # 740 px from the reference: outermost
+    assert [1.5, 4.0, 4.0, 1.5] in [c["values"] for c in x]        # the grid row is kept, not lost
+    assert [4.0, 4.0] in [c["values"] for c in x]                  # the sub-run that the 8.00 total matches
+    y = summary["y"]["chains"]
+    assert y[0]["values"] == [1.1, 4.3, 4.0] and y[0]["sum"] == 9.4
+
+
+def test_chains_per_axis_are_capped_at_four():
+    lines = [ln(f"{1 + i % 3}.00", 100 + i * 60, 100 + (i // 6) * 150) for i in range(12)]
+    summary = pd.axis_summary(pd.chains(pd.dimension_numbers(lines)), ref=(400, 500))
+    assert len(summary["x"]["chains"]) <= 4
+
+
+def test_gap_rule_splits_a_row_with_a_far_outlier():
+    lines = [ln("1.50", 100, 100), ln("4.00", 140, 100), ln("4.00", 180, 100), ln("6.60", 1000, 100)]
+    xs = [c.values for c in pd.chains(pd.dimension_numbers(lines))["x"]]
+    assert [1.5, 4.0, 4.0] in xs
+    assert [6.6] in xs
+
+
+def test_floor_plan_cluster_is_chosen_by_room_label_count():
+    left = [ln("4.00", 150, 200), ln("3.00", 260, 200), ln("1.50", 350, 200),
+            ln("2.00", 60, 300, w=20, h=60), ln("3.50", 60, 400, w=20, h=60),
+            ln("ห้องนอน 1", 200, 300, w=100), ln("ห้องน้ำ", 300, 400, w=100)]
+    right = [ln("1.30", 820, 200), ln("7.00", 880, 200), ln("1.30", 940, 200),
+             ln("9.50", 800, 500, w=20, h=60)]
+    lines = left + right
+    dims = pd.dimension_numbers(lines)
+    chosen = pd.floor_plan_dims(lines, dims, W, H)
+    assert sorted(d.value for d in chosen) == [1.5, 2.0, 3.0, 3.5, 4.0]
+
+
+def test_single_cluster_is_left_alone():
+    lines = synthetic_plan()
+    dims = pd.dimension_numbers(lines)
+    assert pd.floor_plan_dims(lines, dims, W, H) == dims
+
+
+def test_split_labels_drops_sheet_notes_and_numeric_only_text():
+    lines = [ln("ห้องนอน 1", 300, 200, w=100),
+             ln("ดูแบบขยาย A-1", 300, 250, w=100), ln("แปลนพื้นชั้น 1", 300, 280, w=100),
+             ln("รูปตัด", 300, 300), ln("มาตราส่วน", 300, 320, w=100),
+             ln("๑๒.๐๐", 300, 340), ln("แบบขยาย", 300, 360)]
+    kept, dropped = pd.split_labels(lines, (0, 0, W, H))
+    assert [k["text"] for k in kept] == ["ห้องนอน 1"]
+    assert dropped == 6  # every Thai note that did not become a room label
+
+
+def test_dims_hint_text_drops_shortest_chain_first_under_cap():
+    long_chain = lambda n: {"values": [9.99] * 34, "sum": 339.7, "position": n}
+    short = lambda n: {"values": [1.0, 2.0], "sum": 3.0, "position": n}
+    summary = {
+        "x": {"segments": [], "total": None, "outer": None,
+              "chains": [long_chain(10), long_chain(20), short(30), short(40)]},
+        "y": {"segments": [], "total": None, "outer": None,
+              "chains": [long_chain(50), long_chain(60), short(70), short(80)]},
+    }
+    text = pd.dims_hint_text(summary, [])
+    assert len(text) <= pd.DIMS_MAX_CHARS
+    assert text.count("9.99") == 4 * 34           # all four long chains survive
+    assert text.count("(รวม 3.00)") < 4          # short chains were the ones dropped
+    assert pd.DIMS_INSTRUCTION in text
+
+
+def test_a_vertical_only_group_beside_horizontal_numbers_is_not_a_second_drawing():
+    # A drawing has dims on both axes, so a column of vertical numbers beside a row of
+    # horizontal ones is one drawing, not two.
+    lines = [ln("2.00", 300, 300, w=20, h=60), ln("3.50", 300, 400, w=20, h=60),
+             ln("1.50", 800, 100), ln("4.00", 860, 100), ln("3.00", 920, 100)]
+    dims = pd.dimension_numbers(lines)
+    assert pd.floor_plan_dims(lines, dims, W, H) == dims
