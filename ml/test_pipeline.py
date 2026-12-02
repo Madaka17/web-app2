@@ -191,6 +191,14 @@ class TestDerivedFeatures:
         derived = add_features(out, build_reference(out))
         assert np.isfinite(derived["area_per_unit"]).all()
 
+    def test_text_facts_are_numeric_and_unknown_when_absent(self, sample):
+        out, _ = clean(sample)
+        derived = add_features(out, build_reference(out))
+        for col in pdata.EXTRA_V3:
+            assert (derived[col] == pdata.UNKNOWN).all()
+        stated = out.assign(floors=2.0)
+        assert (add_features(stated, build_reference(out))["floors"] == 2.0).all()
+
 
 class TestTrainingFrame:
     def test_keeps_every_training_row(self, sample):

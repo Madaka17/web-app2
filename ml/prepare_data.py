@@ -38,6 +38,7 @@ import pandas as pd
 from sklearn.neighbors import BallTree
 
 from estate import ESTATE_TYPES, IN_ESTATE, estate_flag, quality_flags
+from text_facts import text_facts
 
 DATA_DIR = Path(__file__).parent.parent / "Data"
 SOURCES = ("dotproperty", "ddproperty", "hipflat", "baania")
@@ -99,6 +100,8 @@ NUMERIC = [
 BASE_FEATURES = CATEGORICAL + NUMERIC
 # Computed by add_features; features_v2 (accepted on main's protocol) is served.
 EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
+# Read from the listing text (text_facts): plot size in wa, floors, corner.
+EXTRA_V3 = ("land_sqwa", "floors", "corner")
 # The served feature list: every model is trained and predicted on this, and the bundle records it.
 FEATURES = BASE_FEATURES + list(EXTRA_V2)
 TARGET = "appraisal_value"
@@ -159,7 +162,7 @@ OOF_FOLDS = 5
 UNKNOWN = -1.0
 # Columns load_raw provides that a serve-time row may not have.
 OPTIONAL = ["bedrooms", "bathrooms", "latitude", "longitude", "project_key",
-            "building_age", "transit_m", "estate"]
+            "building_age", "transit_m", "estate", *EXTRA_V3]
 
 
 def _squash(text: str) -> str:
@@ -302,7 +305,7 @@ def load_raw() -> pd.DataFrame:
         if src == "hipflat":
             df["date_posted"] = df["date_posted"].fillna(SCRAPE_DATE)
         df["sub_district"] = df["sub_district"].fillna(NO_SUBDISTRICT)
-        parts.append(df.assign(source=src).reindex(columns=cols + ["source"]))
+        parts.append(df.assign(source=src).reindex(columns=cols + ["source", "land_sqwa"]))
     df = pd.concat(parts, ignore_index=True)
     df = df[df["property_type"].isin(PROPERTY_TYPES)].dropna(subset=["date_posted"])
     # Coordinates outside Bangkok + ปริมณฑล are a mis-pinned map marker.
@@ -313,6 +316,8 @@ def load_raw() -> pd.DataFrame:
     df = _spread_by_project(df)
     text = df["title"].fillna("") + " " + df["description"].fillna("")
     df["estate"] = estate_flag(df["property_type"], df["project_key"], text)
+    facts = text_facts(text, df["property_type"], df["land_sqwa"])
+    df = df.assign(land_sqwa=facts["land_sqwa"], floors=facts["floors"], corner=facts["corner"])
     # Not features: what the text says about security and management, for
     # grading projects (projects.py).
     df = df.join(quality_flags(text))
@@ -345,6 +350,9 @@ def load_raw() -> pd.DataFrame:
         "building_age": (year - 543 - df["built_year"]).clip(lower=0),
         "transit_m": df["transit_m"],
         "estate": df["estate"],
+        "land_sqwa": df["land_sqwa"],
+        "floors": df["floors"],
+        "corner": df["corner"],
         "security": df["security"],
         "juristic": df["juristic"],
         "rent_like": _rent_like(df["title"]),
@@ -746,7 +754,8 @@ def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     # A house that names (or snaps to) a project is in that estate.
     in_project = out["project_key"].notna() & out["collateral_type"].isin(ESTATE_TYPES)
     out["estate"] = out["estate"].astype(float).where(~(out["estate"].isna() & in_project), IN_ESTATE)
-    for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude"):
+    for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude",
+                *EXTRA_V3):
         out[col] = out[col].astype(float).fillna(UNKNOWN)
     return out
 
@@ -788,11 +797,12 @@ def build_training_frame(train: pd.DataFrame) -> pd.DataFrame:
 # Facts a listing may state but a user of the form may not know, blanked
 # together per group, each group independently with probability MASK_P.
 MASK_GROUPS = [["project_key"], ["bedrooms", "bathrooms"], ["latitude", "longitude"],
-               ["building_age", "transit_m"], ["estate"]]
+               ["building_age", "transit_m"], ["estate"], ["land_sqwa", "floors", "corner"]]
 MASK_P = 0.4
 # What an empty form sends: no project, rooms or building facts. A map pin may
 # still be there (the user clicked), so it is kept.
-FORM_HIDDEN = ["project_key", "bedrooms", "bathrooms", "building_age", "transit_m", "estate"]
+FORM_HIDDEN = ["project_key", "bedrooms", "bathrooms", "building_age", "transit_m", "estate",
+               "land_sqwa", "floors", "corner"]
 
 
 def mask_optional(df: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:

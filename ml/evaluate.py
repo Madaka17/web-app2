@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from prepare_data import (
-    BASE_FEATURES, CATEGORICAL, EXTRA_V2, TARGET, build_reference, build_training_frame,
+    BASE_FEATURES, CATEGORICAL, EXTRA_V2, EXTRA_V3, TARGET, build_reference, build_training_frame,
     clean, load_raw, log_ppsqm, split,
 )
 from progress import Progress
@@ -51,7 +51,8 @@ class Config:
 
 
 CONFIGS: dict[str, Config] = {"baseline": Config("baseline"),
-                              "features_v2": Config("features_v2", extra_features=EXTRA_V2)}
+                              "features_v2": Config("features_v2", extra_features=EXTRA_V2),
+                              "text_v3": Config("text_v3", extra_features=EXTRA_V2 + EXTRA_V3)}
 BEST = "features_v2"
 
 

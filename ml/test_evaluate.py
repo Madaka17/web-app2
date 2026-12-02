@@ -73,9 +73,10 @@ def test_main_unknown_against_exits_before_training(monkeypatch, capsys):
 
 def test_configs_baseline_and_features_v2():
     assert evaluate.BEST == "features_v2"
-    assert set(evaluate.CONFIGS) == {"baseline", "features_v2"}
+    assert set(evaluate.CONFIGS) == {"baseline", "features_v2", "text_v3"}
     assert evaluate.CONFIGS["baseline"].extra_features == ()
     assert evaluate.CONFIGS["features_v2"].extra_features == EXTRA_V2
+    assert evaluate.CONFIGS["text_v3"].extra_features == EXTRA_V2 + evaluate.EXTRA_V3
 
 
 def test_make_models_quick_uses_200_trees_and_full_uses_2000():
