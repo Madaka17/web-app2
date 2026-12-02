@@ -78,11 +78,30 @@ not know:
 
 | input | what the model gets | rows | R² | MdAPE | within ±20% |
 |---|---|---|---|---|---|
-| **map click** (headline) | pin, type, size; project snapped from the pin | 16,071 | **0.873** | **11.5%** | **72.1%** |
-| sub-district dropdown | type, size, sub-district - no pin | 22,926 | 0.751 | 22.4% | 45.5% |
-| full listing | everything the listing states | 22,926 | 0.836 | 13.3% | 65.6% |
+| **map click** (headline) | pin, type, size; project snapped from the pin | 14,924 | **0.8651** | **11.91%** | **70.9%** |
+| sub-district dropdown | type, size, sub-district - no pin | 21,408 | 0.7351 | 23.47% | 43.5% |
+| full listing | everything the listing states | 21,408 | 0.8313 | 13.81% | 64.2% |
 
-Per model on the map-click view: CatBoost R² 0.872, LightGBM 0.869, XGBoost
+These are the test-fold figures of the current run. The map-click view scores
+14,924 test rows; the dropdown and full-listing views score 21,408 rows each.
+
+**Data snapshot (2026-12).** Before the split, cross-site near-duplicate removal
+(`prepare_data.dedupe_near`) drops listings that are the same unit posted on
+different sites: price within 1.5%, same type, district, rounded area and
+bedrooms, and never across two known different projects. It dropped 22,016
+rows. Rows per part of the split: fit 141,604, validation 7,528, calibration
+10,662, test 14,924.
+
+The earlier figures (map click R² 0.873, MdAPE 11.46%, both earlier data
+snapshot) were likely helped by copies of the same listing sitting in both the
+fit and the test fold. The dedupe above is cross-site only, so same-site
+relistings can still sit in both fit and test. The new figures are lower-bias,
+not a worse model.
+
+Earlier data snapshot, map click: R² 0.873, MdAPE 11.5%, within ±20% 72.1%
+(16,071 rows); dropdown R² 0.751, MdAPE 22.4%; full listing R² 0.836, MdAPE 13.3%.
+
+Per model on the map-click view (earlier data snapshot): CatBoost R² 0.872, LightGBM 0.869, XGBoost
 0.862, ensemble (0.55 / 0.15 / 0.30, picked on validation) 0.873. (The previous
 main model, before features_v2, gave 0.857 (earlier data snapshot); see the features_v2 section below.)
 
@@ -100,11 +119,12 @@ sale feed ("13,000 บาทต่อเดือน", rent typed as price; `cle
 leave rooms/project blank were mostly the cheapest site's. Fit rows now have
 those facts blanked at random (`mask_optional`) so blank means "not told".
 
-### Test fold by property type (map click)
+### Test fold by property type (map click) (earlier data snapshot)
 
 `calibrate.py` scores the test fold (`test_coverage` in `metrics.json`). Per-type
 R², MdAPE and ±20% on the test fold were not produced by the run, so they are
-marked —.
+marked —. The table is from the earlier data snapshot; the per-type accuracy of
+the current run is in the section "Accuracy target: ≤10% per property type".
 
 | segment | n | R² | MdAPE | within ±20% | median ratio | COD | PRD |
 |---|---|---|---|---|---|---|---|
@@ -121,54 +141,67 @@ fold (the 10% never trained on), and then the same bounds are checked on the
 untouched test fold. A well-calibrated range should contain about 80% of the
 test listings.
 
-| segment | map click n | map click coverage | dropdown n | dropdown coverage |
-|---|---|---|---|---|
-| คอนโด | 11,267 | 80.1% | 14,699 | 80.7% |
-| ทาวน์เฮ้าส์ | 1,704 | 79.3% | 3,184 | 80.2% |
-| ที่ดิน | 444 | 79.5% | 444 | 79.1% |
-| บ้านเดี่ยว | 2,656 | 80.9% | 4,599 | 79.9% |
-| all | 16,071 | 80.9% | 22,926 | 80.3% |
+Current run (map click, test fold). The dropdown column is dropped: this run did
+not produce dropdown coverage. The per-type row counts were not produced either.
 
-Nominal coverage is 80%.
+| segment | map click coverage |
+|---|---|
+| คอนโด | 79.9% |
+| ทาวน์เฮ้าส์ | 79.4% |
+| ที่ดิน | 79.6% |
+| บ้านเดี่ยว | 80.4% |
+| all | 79.8% |
+
+Nominal coverage is 80%. Earlier data snapshot: map click coverage was 79.3% to
+80.9% by type, and the dropdown was 79.1% to 80.7%.
 
 ### Spatial and temporal checks
 
 Both are cross-validation runs (`cv.py`, written to `models/cv_metrics.json`).
 Spatial CV is GroupKFold by sub-district with 5 folds, scores pooled across the
 folds, and asks how the model does at a sub-district it has never seen in
-training. The temporal holdout trains on listings posted before 2026-07-10
-(the cutoff was 2026-08-05 in the previous run, an earlier data snapshot) and scores listings posted on or
-after that date (hipflat excluded, since its listings carry no posting date) and
-asks how it does on listings posted after training.
+training. The temporal holdout trains on listings posted before a cutoff date and
+scores listings posted on or after it (hipflat excluded, since its listings carry no
+posting date) and asks how it does on listings posted after training. (The cutoff
+was 2026-07-10 in an earlier data snapshot and 2026-08-05 in the run before that.)
 
-CV rows are map-click rows only: listings without a pin are dropped (147,287 scored;
-temporal holdout 29,300). Each spatial fold trains on 116,196 to 119,547 rows, and
-the temporal model on 96,157, fewer than the served model (168,093 fit + validation
-rows), so the CV figures are slightly pessimistic.
+CV rows are map-click rows only: listings without a pin are dropped. Current run
+(`ml/models/cv_metrics.json`, the `spatial` and `temporal` entries). Median ratio,
+COD and PRD were not produced by this run.
 
-| test | rows | MdAPE | within ±20% | R² | median ratio | COD | PRD | coverage |
-|---|---|---|---|---|---|---|---|---|
-| spatial CV, pooled | 147,287 | 18.4% | 53.3% | 0.675 | 0.956 | 30.7 | 1.172 | 60.3% |
-| spatial, คอนโด | 105,367 | 16.3% | 58.4% | — | — | — | — | 56.5% |
-| spatial, ทาวน์เฮ้าส์ | 15,952 | 21.7% | 46.7% | — | — | — | — | 69.3% |
-| spatial, ที่ดิน | 6,788 | 60.2% | 19.4% | — | — | — | — | 66.1% |
-| spatial, บ้านเดี่ยว | 19,180 | 23.9% | 43.1% | — | — | — | — | 71.2% |
-| temporal holdout | 29,300 | 14.5% | 63.1% | 0.774 | 0.991 | 21.4 | 1.158 | 70.7% |
-| temporal, คอนโด | 20,714 | 12.1% | 71.6% | — | — | — | — | 70.7% |
-| temporal, ทาวน์เฮ้าส์ | 3,189 | 19.8% | 50.2% | — | — | — | — | 73.5% |
-| temporal, ที่ดิน | 721 | 33.4% | 31.9% | — | — | — | — | 83.4% |
-| temporal, บ้านเดี่ยว | 4,676 | 26.5% | 39.4% | — | — | — | — | 67.0% |
+| test | rows | MdAPE | within ±20% | R² | coverage |
+|---|---|---|---|---|---|
+| spatial CV, pooled | 129,375 | 19.60% | 50.8% | 0.664 | 59.5% |
+| temporal holdout | 27,985 | 15.56% | 60.2% | 0.712 | 68.5% |
+
+Per property type (`by_type` in the same file; the four types sum to the pooled
+rows):
+
+| segment | spatial rows | spatial MdAPE | spatial within ±20% | temporal rows | temporal MdAPE | temporal within ±20% |
+|---|---|---|---|---|---|---|
+| คอนโด | 88,893 | 17.42% | 55.7% | 19,562 | 13.04% | 68.1% |
+| ทาวน์เฮ้าส์ | 15,309 | 21.49% | 47.4% | 3,142 | 20.44% | 49.0% |
+| ที่ดิน | 6,713 | 51.55% | 22.3% | 693 | 33.08% | 34.5% |
+| บ้านเดี่ยว | 18,460 | 25.82% | 40.2% | 4,588 | 27.91% | 37.8% |
+
+Even condos are above 10% MdAPE on unseen sub-districts (spatial, 17.42%) and on
+later listings (temporal, 13.04%). The 9.6% accepted-condo figure in the accuracy
+target section below holds for the random split at listing pins, not for every situation.
+
+Earlier data snapshot: spatial pooled MdAPE 18.4% (coverage 60.3%), temporal
+holdout MdAPE 14.5% (coverage 70.7%).
 
 Spatial is much worse than the random test fold, likely because same-project and nearby
 comparables, the strongest features, are missing for an unseen sub-district (no ablation was run to confirm this). The
-served range under-covers there (60.3% against 80%), likely because it was calibrated on
+served range under-covers there (59.5% against 80%), likely because it was calibrated on
 known locations. On listings posted after training, coverage is also below 80%
-(70.7%).
+(68.5%).
 
-### IAAO reference ranges
+### IAAO reference ranges (earlier data snapshot)
 
 The IAAO reference ranges for residential assessment are a median ratio of 0.90
-to 1.10, a COD of 15 or less and a PRD of 0.98 to 1.03. On the map-click test
+to 1.10, a COD of 15 or less and a PRD of 0.98 to 1.03. The figures below are
+from the earlier data snapshot. On the map-click test
 fold every segment's median ratio is inside 0.90 to 1.10 (0.993 to 1.011), but no
 segment's PRD is inside 0.98 to 1.03 (condos come closest at 1.041), and only
 condos meet the COD range (13.7); townhouses (21.3), detached houses (26.3), land
@@ -178,6 +211,118 @@ condos meet the COD range (13.7); townhouses (21.3), detached houses (26.3), lan
 
 Asking prices are noisier than appraisals: the same unit is listed at very
 different prices by different agents, which likely limits how well any model can do.
+
+## Accuracy target: ≤10% per property type (2026-12)
+
+**Goal.** An estimate is shown as a single price only when its measured error is
+at most 10% (MdAPE ≤ 10%) for that property type. Other estimates are shown as a
+range.
+
+### Noise floor
+
+The MdAPE between asking prices of the same unit is the best any model could do
+on this label, because the label itself is noisy.
+
+| type | same project + area + bedrooms | same pin (11 m) + area |
+|---|---|---|
+| condo | 8.0% | 7.9% |
+| house | 9.5% | 11.5% |
+| townhouse | 10.4% | 12.1% |
+| land | n/a | 20.0% |
+
+### Model changes tried
+
+Each change was decided on validation only, with the new rule
+`evaluate.accept_per_type`: the mean of the four types' click MdAPE must fall, and
+no type may worsen by more than 0.3 points. Validation click MdAPE by type:
+
+| config | condo | townhouse | house | land | mean | decision |
+|---|---|---|---|---|---|---|
+| baseline | 10.33 | 17.67 | 19.47 | 28.50 | 18.99 | reference |
+| features_v2 | 10.17 | 16.37 | 19.14 | 28.22 | 18.47 | accepted, served |
+| text_v3 (plot size, floors, corner from text) | 10.27 | 16.29 | 19.05 | 29.04 | 18.66 | rejected |
+| text_v3_w03 | 10.35 | 16.51 | 18.85 | 29.55 | 18.81 | rejected |
+| text_v3_w05 | 10.35 | 16.65 | 18.99 | 26.70 | — | rejected (townhouse +0.36) |
+| features_v2_w03 | 10.28 | 16.69 | 19.15 | 27.88 | 18.50 | rejected |
+| features_v2_w05 | 10.27 | 16.02 | 19.44 | 29.83 | 18.89 | rejected |
+
+Neither the text facts nor the per-type weights helped. The served model is
+features_v2 with `TYPE_WEIGHT_POWER = 0`. The land-size, floors and corner inputs
+exist in the API but are hidden in the panel (`SHOW_PLOT_FACTS = false`), because
+the served model ignores them.
+
+### Selective prediction
+
+Single prices are gated by a per-type confidence rule:
+
+- `decision.confidence_features` builds the inputs for the confidence model from
+  each listing's comparables.
+- `fit_confidence` is a logistic model of P(error ≤ 10%) for each estimate.
+- The calibration fold is split in two. Half A fits the confidence model; half B
+  sets the thresholds.
+- `fit_type_threshold` sets the lowest alpha at which at least 50 accepted rows
+  have a bootstrap 80th-percentile MdAPE ≤ 10% (200 resamples, seed 42).
+- Every property type gets its own threshold. A type with no such alpha never
+  accepts.
+
+Thresholds from calibration half B:
+
+| type | alpha (accept ≥) | half B rows | share accepted |
+|---|---|---|---|
+| condo | 0.3586 | 2,506 | 95.0% |
+| house | none | 651 | 0.0% |
+| townhouse | none | 424 | 0.0% |
+| land | none | 122 | 0.0% |
+| all types (fallback key) | 0.3859 | 3,703 | 69.0% |
+
+### Test results (map click)
+
+Scored on the test fold with the `calibration` thresholds. Share is the label's
+share of that type's test rows. MdAPE is the error of those rows.
+
+| type | accept share | accept MdAPE | defer share | defer MdAPE | reject share | reject MdAPE |
+|---|---|---|---|---|---|---|
+| condo | 95.0% | 9.62% | 5.0% | 21.98% | 0.0% | — |
+| townhouse | 0.0% | — | 81.1% | 15.85% | 18.9% | 19.68% |
+| land | 0.0% | — | 3.4% | 6.58% | 96.6% | 36.66% |
+| house | 0.0% | — | 30.3% | 13.22% | 69.7% | 20.32% |
+| all types | 65.0% | 9.62% | 17.7% | 15.83% | 17.4% | 22.48% |
+
+Townhouse, land and house have no accepted rows, so all of their estimates are
+shown as ranges. Range coverage is about 80% for every type (79.4% to 80.4%).
+Dropdown view: no type is accepted.
+
+**Coverage caveat.** The 95% condo accept share is measured at listing pins, where
+a project and comparables are usually found. A click on an arbitrary spot with few
+comparables is usually not accepted. Without a pin (sub-district list only), no
+type is accepted (dropdown MdAPE about 23%). The condo bootstrap p80 on
+calibration was 9.99 against the 10.0 limit, a thin margin.
+
+### Disclosure
+
+The test fold was scored three times, not once:
+
+1. After retraining with the first thresholds: townhouses were accepted at 16.8%
+   share with MdAPE 12.22%, and land at 7.4% share with MdAPE 11.68%, both above
+   the 10% target.
+2. After adding the bootstrap margin: land was still accepted, because small
+   types fell back to the condo-dominated default.
+3. After giving every type its own threshold: the final figures in the table
+   above.
+
+Both design changes (the bootstrap margin, and per-type thresholds for every type)
+were prompted by what the test fold showed. They are generic rules, not tuned to
+specific numbers, but the final figures are optimistic for that reason.
+
+### Honest summary
+
+Only condos meet the target with a single price. For houses, townhouses and land,
+asking-price noise (above) and the data rule out ≤ 10% at useful coverage. They
+are shown as ranges.
+
+### How to roll back
+
+To roll back to the earlier snapshot, restore `ml/models/*` from commit `e4a5d1b`.
 
 ## features_v2 (2026-11)
 
@@ -265,6 +410,11 @@ listing's asking price can be relied on. Each prediction gets one label:
 `accept`, `defer` or `reject` (the same strings in the API, the JSON and the
 UI). Labels are computed by `ml/decision.py` and written with every prediction
 (`/api/predict`) and, for listing pins, to `public/decisions.json`.
+
+Bundles that carry `confidence` and `decision_v2` use the per-type rule in
+[Accuracy target: ≤10% per property type (2026-12)](#accuracy-target-10-per-property-type-2026-12).
+The WQS-lite score and the thresholds below are kept for older bundles that lack
+those keys.
 
 ### Score
 
@@ -855,7 +1005,8 @@ Reading:
 
 | | |
 |---|---|
-| `prepare_data.py` | load four sources, clean, fold split, comparable features |
+| `prepare_data.py` | load four sources, clean, `dedupe_near` (cross-site near-duplicates, dropped before the split), fold split, comparable features |
+| `text_facts.py` | plot size, floors and corner read from listing text (`text_v3`); the served model ignores them, and the panel hides them (`SHOW_PLOT_FACTS = false`) |
 | `train_models.py` | trains the three models, picks weights, scores on test |
 | `calibrate.py` | price range (split conformal) from the calibration fold, coverage on test |
 | `evaluation.py` | IAAO ratios (median ratio, COD, PRD), coverage, split-conformal bounds, CV splits |
@@ -867,7 +1018,7 @@ Reading:
 | `evaluate.py` | validation harness and acceptance rule for a feature config; logs to models/experiments.jsonl |
 | `progress.py` | terminal step progress `[n/N] ▶ / ✓` with % and ETA |
 | `api.py` | Flask serving layer |
-| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 315 passed) |
+| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 496 passed) |
 | `plan_ocr.py` | floor-plan OCR pass: 0°/90° reads, AI hints, floor-size override, cache version 3 |
 | `fetch_ocr.py` | downloads the OpenThai OCR model to `ml/models/ocr/` |
 | `plan_text.py` | OCR text helpers, including `loose_match` (ignores Thai tone and vowel marks) |

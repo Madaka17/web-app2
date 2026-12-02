@@ -64,6 +64,11 @@ export function targetPatch(target: PriceTarget): Partial<PredictionInput> {
   return patch;
 }
 
+/** Property types whose request carries landSqwa and corner (ml/api.py SIZE_TYPES). */
+const SIZE_TYPES = new Set<PredictionInput["propertyType"]>(["house", "townhome", "land"]);
+/** Property types whose request carries floors (ml/api.py FLOOR_TYPES). */
+const FLOOR_TYPES = new Set<PredictionInput["propertyType"]>(["house", "townhome"]);
+
 /** Clamps a required number to [lo, hi]; a non-finite value takes the fallback. */
 function fitRequired(value: number, fallback: number, lo: number, hi: number, integer: boolean): number {
   if (!Number.isFinite(value)) return fallback;
@@ -92,6 +97,10 @@ export function toPayload(form: PredictionInput, target: PriceTarget | null): Pr
     bedrooms: fitOptional(form.bedrooms, 0, 20, false),
     bathrooms: fitOptional(form.bathrooms, 0, 20, false),
     buildingAge: fitOptional(form.buildingAge, 0, 100, false),
+    // Plot size and corner apply to house, townhouse and land; floors to house and townhouse.
+    landSqwa: SIZE_TYPES.has(form.propertyType) ? fitOptional(form.landSqwa, 5, 20000, false) : undefined,
+    floors: FLOOR_TYPES.has(form.propertyType) ? fitOptional(form.floors, 1, 5, true) : undefined,
+    corner: SIZE_TYPES.has(form.propertyType) && form.corner === true ? true : undefined,
   };
   if (!target) {
     return { ...fitted, lat: undefined, lng: undefined, project: undefined };

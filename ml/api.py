@@ -34,7 +34,7 @@ import pandas as pd
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-from decision import components, decide, wqs
+from decision import components, confidence_features, decide, wqs
 from estate import ESTATE_TYPES, IN_ESTATE, OUT_ESTATE
 from explain import ensemble_shap, group_shap
 import plan_ocr
@@ -63,6 +63,8 @@ LATEST_YEAR = max(METRICS["protocol"]["served_model_fit_years"])
 YEAR_MIN = min(METRICS["protocol"]["fit_years"])
 YEAR_MAX = max(METRICS["protocol"]["test_years"])
 
+SIZE_TYPES = {"บ้านเดี่ยว", "ทาวน์เฮ้าส์", "ที่ดิน"}  # land_sqwa and corner
+FLOOR_TYPES = {"บ้านเดี่ยว", "ทาวน์เฮ้าส์"}  # floors
 MODEL_COLORS = {"CatBoost": "#f97316", "LightGBM": "#22c55e", "XGBoost": "#3b82f6"}
 
 # Feature labels for the UI, in the model's own importance order.
@@ -162,7 +164,10 @@ def _optional_float(body: dict, key: str, lo: float, hi: float) -> float | None:
     raw = body.get(key)
     if raw in (None, ""):
         return None
-    value = float(raw)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be a number") from None
     if not lo <= value <= hi:
         raise ValueError(f"{key} must be between {lo:g} and {hi:g}")
     return value
@@ -324,6 +329,13 @@ def _priced(body: dict):
         bedrooms = _optional_float(body, "bedrooms", 0, 20)
         bathrooms = _optional_float(body, "bathrooms", 0, 20)
         building_age = _optional_float(body, "buildingAge", 0, 100)
+        land_sqwa = _optional_float(body, "landSqwa", 5, 20000)
+        floors = _optional_float(body, "floors", 1, 5)
+        if floors is not None and floors != int(floors):
+            raise ValueError("floors must be a whole number")
+        corner = body.get("corner")
+        if corner is not None and not isinstance(corner, bool):
+            raise ValueError("corner must be true or false")
     except (TypeError, ValueError) as e:
         return _error(str(e)), None
     if (lat is None) != (lng is None):
@@ -361,6 +373,12 @@ def _priced(body: dict):
     # Estates are a house and townhouse thing; for a condo or land it is ignored.
     if collateral_type not in ESTATE_TYPES:
         estate_raw, project_key = None, None
+    # Plot size and corner describe a house, townhouse or plot; floors only a building.
+    # Outside those types the fields are dropped (UNKNOWN), not rejected.
+    if collateral_type not in SIZE_TYPES:
+        land_sqwa, corner = None, None
+    if collateral_type not in FLOOR_TYPES:
+        floors = None
 
     try:
         n_units = max(1, min(4, int(body.get("nUnits", 1) or 1)))
@@ -383,6 +401,9 @@ def _priced(body: dict):
         "bedrooms": bedrooms,
         "bathrooms": bathrooms,
         "building_age": building_age,
+        "land_sqwa": np.nan if land_sqwa is None else land_sqwa,
+        "floors": np.nan if floors is None else floors,
+        "corner": np.nan if corner is None else float(corner),
         "project_key": project_key,
         "estate": ESTATE_VALUES[estate_raw] if estate_raw else np.nan,
     }])
@@ -463,11 +484,23 @@ def predict():
     # Three-way decision: the same view and segment fallback as the interval
     # above, applied to the estate-adjusted per-model prices and blended price.
     decision = None
+    comp = components({n: np.array([p]) for n, p in per_model.items()},
+                      np.array([price]), featured)
+    confidence = BUNDLE.get("confidence", {}).get(view_key)
+    v2 = BUNDLE.get("decision_v2", {}).get(view_key)
     thresholds = BUNDLE.get("decision", {}).get(view_key)
-    if thresholds is not None:
+    if confidence is not None and v2 is not None:
+        # Learned P(error <= 10%), thresholded per property type.
+        seg = v2.get(collateral_type, v2["__default__"])
+        p10 = float(confidence.predict_proba(confidence_features(comp, featured))[0, 1])
+        label = decide(np.array([p10]), seg["alpha"], seg["beta"])[0]
+        decision = {"label": str(label), "score": round(p10, 3),
+                    "p_within10": round(p10, 3),
+                    "accept_mdape": seg["accept_mdape"],
+                    "components": {k: round(float(v), 3) for k, v in comp.iloc[0].items()},
+                    "alpha": seg["alpha"], "beta": seg["beta"]}
+    elif thresholds is not None:
         seg = thresholds.get(collateral_type, thresholds["__default__"])
-        comp = components({n: np.array([p]) for n, p in per_model.items()},
-                          np.array([price]), featured)
         score = float(wqs(comp)[0])
         label = decide(np.array([score]), seg["alpha"], seg["beta"])[0]
         decision = {"label": str(label), "score": round(score, 3),

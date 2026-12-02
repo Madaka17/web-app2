@@ -38,6 +38,7 @@ import pandas as pd
 from sklearn.neighbors import BallTree
 
 from estate import ESTATE_TYPES, IN_ESTATE, estate_flag, quality_flags
+from text_facts import text_facts
 
 DATA_DIR = Path(__file__).parent.parent / "Data"
 SOURCES = ("dotproperty", "ddproperty", "hipflat", "baania")
@@ -99,6 +100,8 @@ NUMERIC = [
 BASE_FEATURES = CATEGORICAL + NUMERIC
 # Computed by add_features; features_v2 (accepted on main's protocol) is served.
 EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
+# Read from the listing text (text_facts): plot size in wa, floors, corner.
+EXTRA_V3 = ("land_sqwa", "floors", "corner")
 # The served feature list: every model is trained and predicted on this, and the bundle records it.
 FEATURES = BASE_FEATURES + list(EXTRA_V2)
 TARGET = "appraisal_value"
@@ -159,7 +162,7 @@ OOF_FOLDS = 5
 UNKNOWN = -1.0
 # Columns load_raw provides that a serve-time row may not have.
 OPTIONAL = ["bedrooms", "bathrooms", "latitude", "longitude", "project_key",
-            "building_age", "transit_m", "estate"]
+            "building_age", "transit_m", "estate", *EXTRA_V3]
 
 
 def _squash(text: str) -> str:
@@ -227,6 +230,65 @@ def _spread_by_project(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+NEAR_DUP_PRICE_TOL = 0.015
+
+
+def _same_project(a, b) -> bool:
+    """A missing project key never blocks a merge; two known keys must be equal."""
+    return bool(pd.isna(a) or pd.isna(b) or a == b)
+
+
+def dedupe_near(df: pd.DataFrame, price_tol: float = NEAR_DUP_PRICE_TOL) -> pd.DataFrame:
+    """Keep one row per cross-site copy of a listing.
+
+    Rows are grouped by type, district, rounded area and bedrooms. Inside a group,
+    prices are walked in order; a row joins the open cluster while its price is within
+    price_tol of the cluster's first price, its source is not already in it, and its
+    project_key does not contradict the cluster's (two known, different keys never merge).
+    Same-site pairs are never merged. The latest posting in each cluster is kept.
+    Rows missing property_type, district or area_sqm are neither clustered nor dropped.
+    """
+    posted = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
+    usable = df[["property_type", "district", "area_sqm"]].notna().all(axis=1).to_numpy()
+    frame = pd.DataFrame({
+        "t": df["property_type"].to_numpy(),
+        "d": df["district"].to_numpy(),
+        "a": df["area_sqm"].round().to_numpy(),
+        "b": df["bedrooms"].to_numpy(),
+        "p": df["price_thb"].to_numpy(dtype=float),
+        "s": df["source"].to_numpy(),
+        "k": df["project_key"].to_numpy(),
+        "posted": posted.fillna(pd.Timestamp(0, tz="UTC")).to_numpy(),
+        "pos": np.arange(len(df)),
+    })[usable]
+    drop: list[int] = []
+    for _, grp in frame.groupby(["t", "d", "a", "b"], dropna=False, sort=False):
+        clusters: list[list] = []
+        cur: list = []
+        anchor = np.nan
+        sources: set = set()
+        cluster_key = None
+        for row in grp.sort_values("p", kind="stable").itertuples(index=False):
+            if (cur and row.p <= anchor * (1 + price_tol) and row.s not in sources
+                    and _same_project(row.k, cluster_key)):
+                cur.append(row)
+                sources.add(row.s)
+                if pd.isna(cluster_key):
+                    cluster_key = row.k
+            else:
+                if cur:
+                    clusters.append(cur)
+                cur, anchor, sources, cluster_key = [row], row.p, {row.s}, row.k
+        if cur:
+            clusters.append(cur)
+        for members in clusters:
+            keeper = max(members, key=lambda r: r.posted)
+            drop.extend(r.pos for r in members if r.pos != keeper.pos)
+    keep = np.ones(len(df), dtype=bool)
+    keep[drop] = False
+    return df.iloc[np.flatnonzero(keep)]
+
+
 def load_raw() -> pd.DataFrame:
     cols = ["project_name", "property_type", "bedrooms", "bathrooms", "area_sqm", "price_thb",
             "sub_district", "district", "province", "date_posted", "latitude", "longitude",
@@ -243,7 +305,7 @@ def load_raw() -> pd.DataFrame:
         if src == "hipflat":
             df["date_posted"] = df["date_posted"].fillna(SCRAPE_DATE)
         df["sub_district"] = df["sub_district"].fillna(NO_SUBDISTRICT)
-        parts.append(df.assign(source=src).reindex(columns=cols + ["source"]))
+        parts.append(df.assign(source=src).reindex(columns=cols + ["source", "land_sqwa"]))
     df = pd.concat(parts, ignore_index=True)
     df = df[df["property_type"].isin(PROPERTY_TYPES)].dropna(subset=["date_posted"])
     # Coordinates outside Bangkok + ปริมณฑล are a mis-pinned map marker.
@@ -254,6 +316,8 @@ def load_raw() -> pd.DataFrame:
     df = _spread_by_project(df)
     text = df["title"].fillna("") + " " + df["description"].fillna("")
     df["estate"] = estate_flag(df["property_type"], df["project_key"], text)
+    facts = text_facts(text, df["property_type"], df["land_sqwa"])
+    df = df.assign(land_sqwa=facts["land_sqwa"], floors=facts["floors"], corner=facts["corner"])
     # Not features: what the text says about security and management, for
     # grading projects (projects.py).
     df = df.join(quality_flags(text))
@@ -262,10 +326,13 @@ def load_raw() -> pd.DataFrame:
     df = df.drop_duplicates(
         ["property_type", "area_sqm", "price_thb", "bedrooms", "district"],
         keep="last")
+    before_near = len(df)
+    df = dedupe_near(df)
+    dropped_near = before_near - len(df)
     date = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
     df = df[date.notna()]
     year = (date[date.notna()].dt.year + 543).astype(int)
-    return pd.DataFrame({
+    out = pd.DataFrame({
         "collateral_type": df["property_type"],
         "province": df["province"],
         "district": df["district"],
@@ -283,6 +350,9 @@ def load_raw() -> pd.DataFrame:
         "building_age": (year - 543 - df["built_year"]).clip(lower=0),
         "transit_m": df["transit_m"],
         "estate": df["estate"],
+        "land_sqwa": df["land_sqwa"],
+        "floors": df["floors"],
+        "corner": df["corner"],
         "security": df["security"],
         "juristic": df["juristic"],
         "rent_like": _rent_like(df["title"]),
@@ -291,6 +361,8 @@ def load_raw() -> pd.DataFrame:
         "posted": date[date.notna()],
         TARGET: df["price_thb"],
     })
+    out.attrs["dropped_near_dup"] = dropped_near
+    return out
 
 
 # A monthly price in the title ("13,000 บาทต่อเดือน") or a rent-only title is a
@@ -311,6 +383,9 @@ def clean(df: pd.DataFrame, ppsqm_trim: tuple[float, float] = PPSQM_TRIM) -> tup
     """Drop unusable rows. Returns the cleaned frame and a report of what went."""
     n0 = len(df)
     report = {"rows_in": n0}
+    # Read before any pandas operation: attrs are not guaranteed to survive filtering.
+    if "dropped_near_dup" in df.attrs:
+        report["dropped_near_dup"] = df.attrs["dropped_near_dup"]
 
     df = df.dropna(subset=[TARGET, "area_sqm", "collateral_type", "district", "province"])
     report["dropped_null"] = n0 - len(df)
@@ -679,7 +754,8 @@ def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     # A house that names (or snaps to) a project is in that estate.
     in_project = out["project_key"].notna() & out["collateral_type"].isin(ESTATE_TYPES)
     out["estate"] = out["estate"].astype(float).where(~(out["estate"].isna() & in_project), IN_ESTATE)
-    for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude"):
+    for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude",
+                *EXTRA_V3):
         out[col] = out[col].astype(float).fillna(UNKNOWN)
     return out
 
@@ -721,11 +797,12 @@ def build_training_frame(train: pd.DataFrame) -> pd.DataFrame:
 # Facts a listing may state but a user of the form may not know, blanked
 # together per group, each group independently with probability MASK_P.
 MASK_GROUPS = [["project_key"], ["bedrooms", "bathrooms"], ["latitude", "longitude"],
-               ["building_age", "transit_m"], ["estate"]]
+               ["building_age", "transit_m"], ["estate"], ["land_sqwa", "floors", "corner"]]
 MASK_P = 0.4
 # What an empty form sends: no project, rooms or building facts. A map pin may
 # still be there (the user clicked), so it is kept.
-FORM_HIDDEN = ["project_key", "bedrooms", "bathrooms", "building_age", "transit_m", "estate"]
+FORM_HIDDEN = ["project_key", "bedrooms", "bathrooms", "building_age", "transit_m", "estate",
+               "land_sqwa", "floors", "corner"]
 
 
 def mask_optional(df: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:

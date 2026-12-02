@@ -191,6 +191,14 @@ class TestDerivedFeatures:
         derived = add_features(out, build_reference(out))
         assert np.isfinite(derived["area_per_unit"]).all()
 
+    def test_text_facts_are_numeric_and_unknown_when_absent(self, sample):
+        out, _ = clean(sample)
+        derived = add_features(out, build_reference(out))
+        for col in pdata.EXTRA_V3:
+            assert (derived[col] == pdata.UNKNOWN).all()
+        stated = out.assign(floors=2.0)
+        assert (add_features(stated, build_reference(out))["floors"] == 2.0).all()
+
 
 class TestTrainingFrame:
     def test_keeps_every_training_row(self, sample):
@@ -319,6 +327,50 @@ class TestApi:
         assert r.status_code == 200
         assert r.get_json()["predictedPrice"] > 0
 
+    def test_house_accepts_land_size_and_floors(self, client):
+        r = client.post("/api/predict", json={
+            "subdistrictId": "103301", "area": 120, "propertyType": "house",
+            "landSqwa": 50, "floors": 2})
+        assert r.status_code == 200
+
+    def test_bad_land_size_is_named_in_the_error(self, client):
+        r = client.post("/api/predict", json={
+            "subdistrictId": "103301", "area": 120, "propertyType": "house", "landSqwa": "abc"})
+        assert r.status_code == 400
+        assert "landSqwa" in r.get_json()["error"]
+
+    def test_out_of_range_or_fractional_floors_is_named_in_the_error(self, client):
+        for floors in (9, 2.5):
+            r = client.post("/api/predict", json={
+                "subdistrictId": "103301", "area": 120, "propertyType": "house", "floors": floors})
+            assert r.status_code == 400
+            assert "floors" in r.get_json()["error"]
+
+    def test_land_size_floors_and_corner_reach_the_features_for_a_house(self):
+        from api import _priced
+        err, p = _priced({"subdistrictId": "103301", "area": 120, "propertyType": "house",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == 50 and f["floors"] == 2 and f["corner"] == 1.0
+
+    def test_floors_are_dropped_for_land_but_corner_and_size_are_kept(self):
+        from api import _priced
+        err, p = _priced({"subdistrictId": "103301", "area": 400, "propertyType": "land",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == 50 and f["corner"] == 1.0
+        assert f["floors"] == -1
+
+    def test_condo_drops_land_fields_to_unknown(self):
+        from api import _priced
+        err, p = _priced({"lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == -1 and f["floors"] == -1 and f["corner"] == -1
+
     def test_village_search_finds_an_estate_by_name(self, client):
         body = client.get("/api/projects?q=พฤกษา").get_json()
         assert body["total"] > 0
@@ -390,14 +442,20 @@ class TestApi:
         assert r.status_code == 200
         body = r.get_json()
         seg = body["meta"]["collateral_type"]
-        table = bundle["decision"]["calibration_dropdown"]
+        # The API serves the v2 learned-confidence table when the bundle has it,
+        # and the v1 WQS table otherwise. Either way the dropdown table is used.
+        if "decision_v2" in bundle and "confidence" in bundle:
+            table = bundle["decision_v2"]["calibration_dropdown"]
+        else:
+            table = bundle["decision"]["calibration_dropdown"]
         expected = table.get(seg, table["__default__"])
         assert body["decision"]["alpha"] == expected["alpha"]
         assert body["decision"]["beta"] == expected["beta"]
 
     def test_missing_decision_table_gives_null(self, client, monkeypatch):
         import api
-        slim = {k: v for k, v in api.BUNDLE.items() if k != "decision"}
+        no_tables = {"decision", "decision_v2", "confidence"}
+        slim = {k: v for k, v in api.BUNDLE.items() if k not in no_tables}
         monkeypatch.setattr(api, "BUNDLE", slim)
         r = client.post("/api/predict", json={
             "lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo"})
@@ -636,3 +694,125 @@ class TestFeaturesV2:
             warnings.simplefilter("error", RuntimeWarning)
             f = add_features(probe, ref)
         assert f["proj_area_ratio"].iloc[0] == 0.0
+
+
+def _listing(source, price, area=35.0, bedrooms=1.0, posted="2026-11-01T00:00:00+00:00",
+             district="วัฒนา", ptype="ห้องชุด (คอนโดมิเนียม)", project_key="towerA"):
+    return {"property_type": ptype, "district": district, "area_sqm": area,
+            "bedrooms": bedrooms, "price_thb": price, "source": source, "date_posted": posted,
+            "project_key": project_key}
+
+
+def test_dedupe_near_drops_cross_site_copy():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=35.0),
+        _listing("hipflat", 2_020_000, area=35.4),
+    ])
+    assert len(pdata.dedupe_near(df)) == 1
+
+
+def test_dedupe_near_keeps_distinct_units():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=35.0),
+        _listing("hipflat", 2_100_000, area=35.4),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_keeps_same_site_pair():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("dotproperty", 2_020_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_chain_not_transitive():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("hipflat", 2_025_000),
+        _listing("ddproperty", 2_050_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_clean_reports_near_dup_count(sample):
+    df = sample.copy()
+    df.attrs["dropped_near_dup"] = 3
+    _, report = clean(df)
+    assert report["dropped_near_dup"] == 3
+
+
+def test_clean_report_omits_near_dup_when_not_recorded(sample):
+    _, report = clean(sample.copy())
+    assert "dropped_near_dup" not in report
+
+
+def test_dedupe_near_nan_bedrooms_group():
+    merged = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, bedrooms=np.nan),
+        _listing("hipflat", 2_020_000, bedrooms=np.nan),
+    ])
+    assert len(pdata.dedupe_near(merged)) == 1
+    # A NaN-bedroom row and a 1-bed row are different groups: both stay.
+    apart = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, bedrooms=np.nan),
+        _listing("hipflat", 2_020_000, bedrooms=1.0),
+    ])
+    assert len(pdata.dedupe_near(apart)) == 2
+
+
+def test_dedupe_near_keeps_latest():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, posted="2026-11-01T00:00:00+00:00"),
+        _listing("hipflat", 2_010_000, posted="2026-11-05T00:00:00+00:00"),
+    ])
+    out = pdata.dedupe_near(df)
+    assert len(out) == 1
+    assert out["source"].iloc[0] == "hipflat"
+
+
+def test_dedupe_near_same_source_in_cluster():
+    # Sorted by price: dotproperty 2.000M opens a cluster, hipflat 2.010M joins it (within
+    # 1.5% and a new source). The second dotproperty at 2.020M is within tolerance of the
+    # anchor but its source is already in the cluster, so it opens a new cluster.
+    # Clusters: {dotproperty 2.000M, hipflat 2.010M} -> 1 row kept; {dotproperty 2.020M} -> 1 row.
+    # Total: 2.
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("hipflat", 2_010_000),
+        _listing("dotproperty", 2_020_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_different_projects_kept():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, project_key="towerA"),
+        _listing("hipflat", 2_000_000, project_key="towerB"),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+    # An unknown project does not block a merge.
+    unknown = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, project_key=None),
+        _listing("hipflat", 2_000_000, project_key="towerB"),
+    ])
+    assert len(pdata.dedupe_near(unknown)) == 1
+
+
+def test_dedupe_near_leaves_unkeyed_rows_untouched():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=np.nan),
+        _listing("hipflat", 2_000_000, area=np.nan),
+        _listing("dotproperty", 2_000_000, ptype=np.nan),
+        _listing("hipflat", 2_000_000, district=None),
+    ])
+    out = pdata.dedupe_near(df)
+    assert len(out) == 4
+
+
+def test_type_weight_power_default_zero():
+    """The served model is trained without type weighting: per-type validation rejected
+    power 0.3 and 0.5, so the winner is power 0, which makes type_weights return None."""
+    import train_models
+    assert train_models.TYPE_WEIGHT_POWER == 0.0

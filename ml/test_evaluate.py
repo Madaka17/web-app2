@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import evaluate
@@ -47,6 +48,40 @@ def test_accept_view_loss_of_exactly_point_two():
     assert ok is True, reason
 
 
+def _per_type(click_by_type: dict) -> dict:
+    return {t: _m(mdape, 0.8) for t, mdape in click_by_type.items()}
+
+
+def test_accept_per_type_rejects_type_loss():
+    base = _per_type({"คอนโด": 10.0, "บ้านเดี่ยว": 12.0, "ทาวน์เฮ้าส์": 11.0, "ที่ดิน": 20.0})
+    # the mean falls (condo and house improve a lot) but land worsens by 0.5 > 0.3
+    cand = _per_type({"คอนโด": 8.0, "บ้านเดี่ยว": 9.0, "ทาวน์เฮ้าส์": 10.0, "ที่ดิน": 20.5})
+    ok, msg = evaluate.accept_per_type(base, cand)
+    assert ok is False
+    assert "ที่ดิน" in msg
+
+
+def test_accept_per_type_accepts():
+    base = _per_type({"คอนโด": 10.0, "บ้านเดี่ยว": 12.0, "ทาวน์เฮ้าส์": 11.0, "ที่ดิน": 20.0})
+    cand = _per_type({"คอนโด": 9.5, "บ้านเดี่ยว": 11.5, "ทาวน์เฮ้าส์": 10.5, "ที่ดิน": 19.0})
+    ok, msg = evaluate.accept_per_type(base, cand)
+    assert ok is True
+    assert isinstance(msg, str)
+
+
+def test_type_weights_balances():
+    from train_models import type_weights
+    types = pd.Series(["คอนโด"] * 90 + ["ที่ดิน"] * 10)
+    w = type_weights(types, 1.0)
+    assert w[90:].mean() / w[:90].mean() == pytest.approx(9.0)
+    assert w.mean() == pytest.approx(1.0)
+
+
+def test_type_weights_zero_is_none():
+    from train_models import type_weights
+    assert type_weights(pd.Series(["คอนโด", "ที่ดิน"]), 0.0) is None
+
+
 def test_reject_r2_down():
     base = _views((10.0, 0.80), (12.0, 0.70), (9.0, 0.85))
     # MdAPE improves everywhere but mean R2 drops
@@ -73,9 +108,19 @@ def test_main_unknown_against_exits_before_training(monkeypatch, capsys):
 
 def test_configs_baseline_and_features_v2():
     assert evaluate.BEST == "features_v2"
-    assert set(evaluate.CONFIGS) == {"baseline", "features_v2"}
+    assert set(evaluate.CONFIGS) == {"baseline", "features_v2", "text_v3",
+                                     "text_v3_w03", "text_v3_w05",
+                                     "features_v2_w03", "features_v2_w05"}
+    assert evaluate.CONFIGS["text_v3_w03"].type_weight_power == 0.3
+    assert evaluate.CONFIGS["text_v3_w05"].type_weight_power == 0.5
+    assert evaluate.CONFIGS["text_v3_w05"].extra_features == evaluate.CONFIGS["text_v3"].extra_features
+    assert evaluate.CONFIGS["features_v2_w03"].type_weight_power == 0.3
+    assert evaluate.CONFIGS["features_v2_w03"].extra_features == EXTRA_V2
+    assert evaluate.CONFIGS["features_v2_w05"].type_weight_power == 0.5
+    assert evaluate.CONFIGS["features_v2_w05"].extra_features == EXTRA_V2
     assert evaluate.CONFIGS["baseline"].extra_features == ()
     assert evaluate.CONFIGS["features_v2"].extra_features == EXTRA_V2
+    assert evaluate.CONFIGS["text_v3"].extra_features == EXTRA_V2 + evaluate.EXTRA_V3
 
 
 def test_make_models_quick_uses_200_trees_and_full_uses_2000():
