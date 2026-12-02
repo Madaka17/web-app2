@@ -58,7 +58,11 @@ CONFIGS: dict[str, Config] = {"baseline": Config("baseline"),
                               "text_v3_w03": Config("text_v3_w03", extra_features=EXTRA_V2 + EXTRA_V3,
                                                     type_weight_power=0.3),
                               "text_v3_w05": Config("text_v3_w05", extra_features=EXTRA_V2 + EXTRA_V3,
-                                                    type_weight_power=0.5)}
+                                                    type_weight_power=0.5),
+                              "features_v2_w03": Config("features_v2_w03", extra_features=EXTRA_V2,
+                                                        type_weight_power=0.3),
+                              "features_v2_w05": Config("features_v2_w05", extra_features=EXTRA_V2,
+                                                        type_weight_power=0.5)}
 BEST = "features_v2"
 
 

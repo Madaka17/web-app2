@@ -109,10 +109,15 @@ def test_main_unknown_against_exits_before_training(monkeypatch, capsys):
 def test_configs_baseline_and_features_v2():
     assert evaluate.BEST == "features_v2"
     assert set(evaluate.CONFIGS) == {"baseline", "features_v2", "text_v3",
-                                     "text_v3_w03", "text_v3_w05"}
+                                     "text_v3_w03", "text_v3_w05",
+                                     "features_v2_w03", "features_v2_w05"}
     assert evaluate.CONFIGS["text_v3_w03"].type_weight_power == 0.3
     assert evaluate.CONFIGS["text_v3_w05"].type_weight_power == 0.5
     assert evaluate.CONFIGS["text_v3_w05"].extra_features == evaluate.CONFIGS["text_v3"].extra_features
+    assert evaluate.CONFIGS["features_v2_w03"].type_weight_power == 0.3
+    assert evaluate.CONFIGS["features_v2_w03"].extra_features == EXTRA_V2
+    assert evaluate.CONFIGS["features_v2_w05"].type_weight_power == 0.5
+    assert evaluate.CONFIGS["features_v2_w05"].extra_features == EXTRA_V2
     assert evaluate.CONFIGS["baseline"].extra_features == ()
     assert evaluate.CONFIGS["features_v2"].extra_features == EXTRA_V2
     assert evaluate.CONFIGS["text_v3"].extra_features == EXTRA_V2 + evaluate.EXTRA_V3
