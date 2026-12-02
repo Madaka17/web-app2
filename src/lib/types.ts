@@ -18,6 +18,12 @@ export interface PredictionInput {
   bathrooms?: number;
   /** Years since completion; drives the ค่าเสื่อม (depreciation) adjustment. */
   buildingAge?: number;
+  /** Plot size in square wa (house, townhouse, land only); 5-20000. */
+  landSqwa?: number;
+  /** Storeys (house and townhouse only); whole number 1-5. */
+  floors?: number;
+  /** Corner plot or unit (house, townhouse, land only); sent only when true. */
+  corner?: boolean;
   /** หมู่บ้านจัดสรร or not (houses and townhouses only); absent = not told. */
   estate?: EstateStatus;
   /** Key of the หมู่บ้าน picked in the village search (implies estate "in"). */

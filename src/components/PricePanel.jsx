@@ -451,6 +451,25 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
             <div className="col-span-2">
               <NumberField label={t('buildingAge')} value={form.buildingAge} min={0} max={100} integer optional onChange={(buildingAge) => patch({ buildingAge })} />
             </div>
+            {(form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
+              <div className="col-span-2">
+                <NumberField label={t('landSqwa')} value={form.landSqwa} min={5} max={20000} optional onChange={(landSqwa) => patch({ landSqwa })} />
+              </div>
+            )}
+            {(form.propertyType === 'house' || form.propertyType === 'townhome') && (
+              <NumberField label={t('floors')} value={form.floors} min={1} max={5} integer optional onChange={(floors) => patch({ floors })} />
+            )}
+            {(form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
+              <label className="col-span-2 flex items-center gap-2 text-xs font-medium text-ink-primary">
+                <input
+                  type="checkbox"
+                  checked={form.corner === true}
+                  onChange={(event) => patch({ corner: event.target.checked ? true : undefined })}
+                  className="h-4 w-4 accent-primary"
+                />
+                {t('corner')}
+              </label>
+            )}
             {(form.propertyType === 'house' || form.propertyType === 'townhome') && (
               <div className="col-span-2">
                 <SelectField label={t('estate')} value={form.estate ?? ''} onChange={(v) => patch({ estate: v || undefined })}>
@@ -487,7 +506,17 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
             <div className="space-y-2.5">
               <div className="rounded-2xl border border-line bg-gradient-to-br from-white to-red-50/40 p-4 shadow-sm">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">{t('priceEstimate')}</p>
-                <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{fmtBaht(result.predictedPrice)}</p>
+                {result.decision?.label === 'accept' ? (
+                  <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{fmtBaht(result.predictedPrice)}</p>
+                ) : (
+                  <>
+                    <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{`${fmtBaht(result.lowerBound)} – ${fmtBaht(result.upperBound)}`}</p>
+                    <p className="mt-1 text-xs text-ink-secondary">
+                      {t('midEstimate')}: <span className="font-semibold tabular-nums text-ink-primary">{fmtBaht(result.predictedPrice)}</span>
+                    </p>
+                    <p className="mt-1 text-[11px] text-amber-700">{t('lowAccuracyNote')}</p>
+                  </>
+                )}
                 <DecisionBadge decision={result.decision} />
                 <RangeBar
                   low={result.lowerBound}

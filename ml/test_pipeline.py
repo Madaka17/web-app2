@@ -327,6 +327,50 @@ class TestApi:
         assert r.status_code == 200
         assert r.get_json()["predictedPrice"] > 0
 
+    def test_house_accepts_land_size_and_floors(self, client):
+        r = client.post("/api/predict", json={
+            "subdistrictId": "103301", "area": 120, "propertyType": "house",
+            "landSqwa": 50, "floors": 2})
+        assert r.status_code == 200
+
+    def test_bad_land_size_is_named_in_the_error(self, client):
+        r = client.post("/api/predict", json={
+            "subdistrictId": "103301", "area": 120, "propertyType": "house", "landSqwa": "abc"})
+        assert r.status_code == 400
+        assert "landSqwa" in r.get_json()["error"]
+
+    def test_out_of_range_or_fractional_floors_is_named_in_the_error(self, client):
+        for floors in (9, 2.5):
+            r = client.post("/api/predict", json={
+                "subdistrictId": "103301", "area": 120, "propertyType": "house", "floors": floors})
+            assert r.status_code == 400
+            assert "floors" in r.get_json()["error"]
+
+    def test_land_size_floors_and_corner_reach_the_features_for_a_house(self):
+        from api import _priced
+        err, p = _priced({"subdistrictId": "103301", "area": 120, "propertyType": "house",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == 50 and f["floors"] == 2 and f["corner"] == 1.0
+
+    def test_floors_are_dropped_for_land_but_corner_and_size_are_kept(self):
+        from api import _priced
+        err, p = _priced({"subdistrictId": "103301", "area": 400, "propertyType": "land",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == 50 and f["corner"] == 1.0
+        assert f["floors"] == -1
+
+    def test_condo_drops_land_fields_to_unknown(self):
+        from api import _priced
+        err, p = _priced({"lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == -1 and f["floors"] == -1 and f["corner"] == -1
+
     def test_village_search_finds_an_estate_by_name(self, client):
         body = client.get("/api/projects?q=พฤกษา").get_json()
         assert body["total"] > 0

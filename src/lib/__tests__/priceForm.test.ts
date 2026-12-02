@@ -181,6 +181,38 @@ describe("toPayload", () => {
     expect(toPayload({ ...DEFAULT_FORM, buildingAge: undefined }, null).buildingAge).toBeUndefined();
   });
 
+  it("sends landSqwa and floors for a house", () => {
+    const payload = toPayload({ ...DEFAULT_FORM, propertyType: "house", landSqwa: 50, floors: 2 }, null);
+    expect(payload.landSqwa).toBe(50);
+    expect(payload.floors).toBe(2);
+  });
+
+  it("omits landSqwa, floors and corner for a condo", () => {
+    const payload = toPayload({ ...DEFAULT_FORM, propertyType: "condo", landSqwa: 50, floors: 2, corner: true }, null);
+    expect(payload.landSqwa).toBeUndefined();
+    expect(payload.floors).toBeUndefined();
+    expect(payload.corner).toBeUndefined();
+  });
+
+  it("keeps landSqwa and corner for land but drops floors", () => {
+    const payload = toPayload({ ...DEFAULT_FORM, propertyType: "land", landSqwa: 400, floors: 2, corner: true }, null);
+    expect(payload.landSqwa).toBe(400);
+    expect(payload.corner).toBe(true);
+    expect(payload.floors).toBeUndefined();
+  });
+
+  it("sends corner only when ticked", () => {
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", corner: false }, null).corner).toBeUndefined();
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", corner: true }, null).corner).toBe(true);
+  });
+
+  it("clamps landSqwa to 5-20000 and floors to an integer 1-5", () => {
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", landSqwa: 1 }, null).landSqwa).toBe(5);
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", landSqwa: 99999 }, null).landSqwa).toBe(20000);
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", floors: 9 }, null).floors).toBe(5);
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", floors: 2.4 }, null).floors).toBe(2);
+  });
+
   it("falls back to the default for a non-finite required value", () => {
     expect(toPayload({ ...DEFAULT_FORM, year: NaN }, null).year).toBe(DEFAULT_FORM.year);
     expect(toPayload({ ...DEFAULT_FORM, nUnits: NaN }, null).nUnits).toBe(DEFAULT_FORM.nUnits);
