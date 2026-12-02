@@ -50,6 +50,8 @@ export interface PlanSources {
 
 export interface ReadPlan extends Plan {
   floors: number;
+  /** Absent on answers cached or served before the scale check existed. */
+  has_scale?: boolean;
   sources?: PlanSources;
 }
 

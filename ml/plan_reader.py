@@ -134,17 +134,20 @@ CACHE_SIZE = 200
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
 # 7: OCR-fallback reads (model missing, timed out, busy) were cached under ":ocr" before the
 # no-cache-on-fallback rule. Bumping drops those, so they are not served for default reads.
+# Also drops reads cached before the has_scale check existed.
 CACHE_VERSION = 7
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
 PROMPT = """อ่านแปลนบ้านนี้ แล้วตอบเป็น JSON อย่างเดียว ไม่มีข้อความอื่น ตามรูปแบบนี้ (เขียน key ตามลำดับนี้):
-{"floor_sizes": [{"floor": int, "width_m": number, "length_m": number}],
+{"has_dimensions": bool,
+ "floor_sizes": [{"floor": int, "width_m": number, "length_m": number}],
  "floors": int,
  "rooms": [{"floor": int, "name": str, "type": "living"|"bedroom"|"kitchen"|"bathroom"|"other", "width_m": number, "length_m": number}],
  "doors": int, "windows": int, "exterior_wall_m": number, "interior_wall_m": number}
 ขั้นตอน:
-1. floor_sizes: อ่านเส้นบอกขนาดรวมของแต่ละชั้นที่เขียนในแปลนก่อน (เช่น 14.30 x 10.40) หน่วยเมตร แปลนหนึ่งรูปอาจมีหลายชั้นวางข้างกัน
+0. has_dimensions: true เฉพาะเมื่อในรูปมีตัวเลขบอกระยะเป็นเมตร (เช่น 4.00 หรือ 14.30 x 10.40) หรือมีสเกลบาร์ ถ้ามีแค่ชื่อห้องหรือเลขห้อง ให้เป็น false
+1. floor_sizes: อ่านเส้นบอกขนาดรวมของแต่ละชั้นที่เขียนในแปลนก่อน (เช่น 14.30 x 10.40) หน่วยเมตร แปลนหนึ่งรูปอาจมีหลายชั้นวางข้างกัน ถ้าในรูปไม่มีตัวเลขขนาดเป็นเมตรเลย ให้ใส่ floor_sizes เป็น [] ห้ามประมาณขนาดขึ้นเอง
 2. rooms: ใส่ทุกห้องที่มีชื่อเขียนในแปลน ทุกชั้น รวมห้องเล็ก (ห้องน้ำทุกห้อง, W-I-C/ห้องแต่งตัว, ซักล้าง, ห้องพระ, บันได/โถง) และพื้นที่เปิด (ระเบียง, เฉลียง, ที่จอดรถ) ห้ามเพิ่มห้องที่ไม่มีชื่อในแปลน ใช้ชื่อตามที่เขียนในแปลน
 3. ขนาดห้อง: ถ้าแปลนไม่เขียนขนาดห้อง ให้วัดสัดส่วนเทียบกับเส้นบอกขนาดรวมของชั้นนั้น ห้องต้องอยู่ในกรอบของชั้น และพื้นที่ห้องรวมของแต่ละชั้นควรใกล้กับ กว้าง x ยาว ของชั้นนั้น (ลบผนังกับบันไดเล็กน้อย)
 - type: living = ห้องนั่งเล่น/รับแขก/ทานอาหาร/โถง, bedroom = ห้องนอน, kitchen = ครัว, bathroom = ห้องน้ำ/ส้วม, other = อื่น ๆ
@@ -269,6 +272,7 @@ def clean(raw: dict) -> dict:
                 room["length_m"] = _num(room["length_m"] * k, 0.5, 30, 0.5)
     rooms = [room for _, room in found]
     return {
+        "has_scale": raw.get("has_dimensions") is True and bool(_floor_areas(raw)),
         "floors": int(_num(raw.get("floors"), 1, 5, 1)),
         "rooms": rooms,
         "doors": int(_num(raw.get("doors"), 0, 40)),
