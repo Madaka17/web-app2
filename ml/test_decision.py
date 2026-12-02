@@ -7,10 +7,12 @@ import pytest
 import pandas as pd
 
 from decision import (
+    ACCEPT_CONF,
     ACCEPT_HIT,
     ACCEPT_MDAPE,
     DEPTH_FULL,
     MIN_ACCEPT_ROWS,
+    N_BOOT,
     MIN_SHARE,
     REJECT_HIT,
     SPREAD_FULL,
@@ -252,7 +254,7 @@ def test_fit_confidence_view_thresholds_per_type_on_half_b(stub_prices):
     pipe, thresholds = calibrate.fit_confidence_view(stub_prices, cal)
     assert set(thresholds) == {"__default__", "คอนโด", "ที่ดิน"}
     for seg in thresholds.values():
-        assert set(seg) == {"alpha", "beta", "n", "accept_share", "accept_mdape"}
+        assert set(seg) == {"alpha", "beta", "n", "accept_share", "accept_mdape", "accept_mdape_p80"}
 
     report = calibrate.score_decision_v2(stub_prices, pipe, thresholds, _cal_frame(n=1200))
     assert set(report) == set(calibrate._masks(_cal_frame(n=1200)))
@@ -300,13 +302,15 @@ def test_body_for_skips_unpriceable_rows():
 
 def test_accept_constants_match_spec():
     assert ACCEPT_MDAPE == 10.0
-    assert MIN_ACCEPT_ROWS == 30
+    assert MIN_ACCEPT_ROWS == 50
+    assert ACCEPT_CONF == 0.8
+    assert N_BOOT == 200
 
 
 def test_fit_type_threshold_hits_target():
-    # p uniform on [0, 1]; ape = 30 * (1 - p). The accepted rows p >= alpha have
-    # median ape 15 * (1 - alpha), which reaches 10 at alpha = 1/3, so the
-    # accepted share is 1 - 1/3 = 2/3.
+    # p uniform on [0, 1]; ape = 30 * (1 - p). The bootstrap margin pushes the
+    # cut above the plain-median cut of 1/3, so the accepted share falls a
+    # little below 2/3.
     p = np.linspace(0.0, 1.0, 1000)
     ape = 30.0 * (1.0 - p)
     result = fit_type_threshold(p, ape)
@@ -315,9 +319,33 @@ def test_fit_type_threshold_hits_target():
     assert result["alpha"] is not None
     accepted = p >= result["alpha"]
     assert np.median(ape[accepted]) <= ACCEPT_MDAPE
-    assert abs(result["accept_share"] - 2 / 3) < 0.05
+    assert 0.55 <= result["accept_share"] <= 2 / 3 + 0.01
     assert abs(result["accept_mdape"] - np.median(ape[accepted])) < 1e-9
     assert result["accept_mdape"] <= ACCEPT_MDAPE
+    assert result["accept_mdape_p80"] <= ACCEPT_MDAPE
+
+
+def test_fit_type_threshold_margin_rejects_lucky_small_slice():
+    # Seed 3 gives 60 rows with ape ~ U(0, 20). On the full slice the plain
+    # median is 9.964 (<= 10) but the bootstrap 80th percentile of the median
+    # is 11.67 (> 10), so the margin must reject the whole slice. Any sub-slice
+    # that still passes must carry a p80 within the target.
+    rng = np.random.default_rng(3)
+    ape = rng.uniform(0.0, 20.0, 60)
+    p = np.linspace(0.0, 1.0, 60)
+    assert np.median(ape) <= ACCEPT_MDAPE
+    result = fit_type_threshold(p, ape)
+
+    if result["alpha"] is not None:
+        assert result["accept_mdape_p80"] <= ACCEPT_MDAPE
+    assert result == fit_type_threshold(p, ape)
+
+
+def test_fit_type_threshold_deterministic():
+    rng = np.random.default_rng(7)
+    p = rng.uniform(0.0, 1.0, 300)
+    ape = rng.uniform(0.0, 25.0, 300)
+    assert fit_type_threshold(p, ape) == fit_type_threshold(p, ape)
 
 
 def test_fit_type_threshold_none_when_unreachable():

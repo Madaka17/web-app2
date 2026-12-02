@@ -30,7 +30,12 @@ MIN_SHARE = 0.05
 # Accept target: a single price is shown only where MdAPE is at most this.
 ACCEPT_MDAPE = 10.0
 # Rows a candidate accept group needs before its MdAPE is trusted.
-MIN_ACCEPT_ROWS = 30
+MIN_ACCEPT_ROWS = 50
+# A candidate must hold ACCEPT_MDAPE at this bootstrap confidence, so small
+# slices that pass by luck are rejected.
+ACCEPT_CONF = 0.8
+N_BOOT = 200
+BOOT_SEED = 42
 
 _FACT_COLUMNS = ("bedrooms", "bathrooms", "building_age", "land_sqwa", "floors", "project_key")
 _LOG_COLUMNS = {"proj_n": "log1p(proj_n)", "knn_dist_m": "log1p(knn_dist_m)",
@@ -115,24 +120,43 @@ def fit_type_threshold(p: np.ndarray, ape: np.ndarray) -> dict:
     """Per-type accept cut on P(error <= 10%) plus the old reject cut.
 
     alpha is the lowest candidate where rows with p >= alpha number at least
-    MIN_ACCEPT_ROWS and their MdAPE is at most ACCEPT_MDAPE. beta keeps the
+    MIN_ACCEPT_ROWS and the accepted group clears ACCEPT_MDAPE with a margin.
+    The margin is a bootstrap: N_BOOT resamples (with replacement, seeded by
+    BOOT_SEED) of the accepted ape values give N_BOOT medians, and the
+    ACCEPT_CONF quantile of those medians must be at most ACCEPT_MDAPE. Small
+    groups therefore need a lower plain median to pass. Candidates whose plain
+    median already exceeds ACCEPT_MDAPE are skipped before bootstrapping.
+    accept_mdape is the plain median of the accepted rows and accept_mdape_p80
+    is the bootstrap quantile (None when alpha is None). beta keeps the
     within-20 rule of fit_thresholds, applied below alpha.
     """
     p = np.asarray(p, dtype=float)
     ape = np.asarray(ape, dtype=float)
     n = int(len(p))
     if n == 0:
-        return {"alpha": None, "beta": None, "n": 0, "accept_share": 0.0, "accept_mdape": None}
+        return {"alpha": None, "beta": None, "n": 0, "accept_share": 0.0,
+                "accept_mdape": None, "accept_mdape_p80": None}
     candidates = np.unique(np.quantile(p, np.linspace(0.01, 0.99, 99)))
+    rng = np.random.default_rng(BOOT_SEED)
 
     alpha = None
-    accept_share, accept_mdape = 0.0, None
+    accept_share, accept_mdape, accept_p80 = 0.0, None, None
     for c in candidates:
         mask = p >= c
-        if mask.sum() >= MIN_ACCEPT_ROWS and float(np.median(ape[mask])) <= ACCEPT_MDAPE:
+        if mask.sum() < MIN_ACCEPT_ROWS:
+            continue
+        accepted = ape[mask]
+        plain = float(np.median(accepted))
+        if plain > ACCEPT_MDAPE:
+            continue
+        k = len(accepted)
+        idx = rng.integers(0, k, size=(N_BOOT, k))
+        p80 = float(np.quantile(np.median(accepted[idx], axis=1), ACCEPT_CONF))
+        if p80 <= ACCEPT_MDAPE:
             alpha = float(c)
             accept_share = float(mask.mean())
-            accept_mdape = float(np.median(ape[mask]))
+            accept_mdape = plain
+            accept_p80 = p80
             break
 
     beta = None
@@ -145,7 +169,8 @@ def fit_type_threshold(p: np.ndarray, ape: np.ndarray) -> dict:
             break
 
     return {"alpha": alpha, "beta": beta, "n": n,
-            "accept_share": accept_share, "accept_mdape": accept_mdape}
+            "accept_share": accept_share, "accept_mdape": accept_mdape,
+            "accept_mdape_p80": accept_p80}
 
 
 def wqs(comp: pd.DataFrame) -> np.ndarray:
