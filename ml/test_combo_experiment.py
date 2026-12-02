@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ML = Path(r"E:\web-app2-main\ml")
+ML = Path(__file__).resolve().parent
 sys.path.insert(0, str(ML))
 
 import combo_experiment as ce  # noqa: E402
