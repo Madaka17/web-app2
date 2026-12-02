@@ -230,15 +230,23 @@ def _spread_by_project(df: pd.DataFrame) -> pd.DataFrame:
 NEAR_DUP_PRICE_TOL = 0.015
 
 
+def _same_project(a, b) -> bool:
+    """A missing project key never blocks a merge; two known keys must be equal."""
+    return bool(pd.isna(a) or pd.isna(b) or a == b)
+
+
 def dedupe_near(df: pd.DataFrame, price_tol: float = NEAR_DUP_PRICE_TOL) -> pd.DataFrame:
     """Keep one row per cross-site copy of a listing.
 
     Rows are grouped by type, district, rounded area and bedrooms. Inside a group,
     prices are walked in order; a row joins the open cluster while its price is within
-    price_tol of the cluster's first price and its source is not already in it. Same-site
-    pairs are never merged. The latest posting in each cluster is kept.
+    price_tol of the cluster's first price, its source is not already in it, and its
+    project_key does not contradict the cluster's (two known, different keys never merge).
+    Same-site pairs are never merged. The latest posting in each cluster is kept.
+    Rows missing property_type, district or area_sqm are neither clustered nor dropped.
     """
     posted = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
+    usable = df[["property_type", "district", "area_sqm"]].notna().all(axis=1).to_numpy()
     frame = pd.DataFrame({
         "t": df["property_type"].to_numpy(),
         "d": df["district"].to_numpy(),
@@ -246,23 +254,28 @@ def dedupe_near(df: pd.DataFrame, price_tol: float = NEAR_DUP_PRICE_TOL) -> pd.D
         "b": df["bedrooms"].to_numpy(),
         "p": df["price_thb"].to_numpy(dtype=float),
         "s": df["source"].to_numpy(),
+        "k": df["project_key"].to_numpy(),
         "posted": posted.fillna(pd.Timestamp(0, tz="UTC")).to_numpy(),
         "pos": np.arange(len(df)),
-    })
+    })[usable]
     drop: list[int] = []
     for _, grp in frame.groupby(["t", "d", "a", "b"], dropna=False, sort=False):
         clusters: list[list] = []
         cur: list = []
         anchor = np.nan
         sources: set = set()
+        cluster_key = None
         for row in grp.sort_values("p", kind="stable").itertuples(index=False):
-            if cur and row.p <= anchor * (1 + price_tol) and row.s not in sources:
+            if (cur and row.p <= anchor * (1 + price_tol) and row.s not in sources
+                    and _same_project(row.k, cluster_key)):
                 cur.append(row)
                 sources.add(row.s)
+                if pd.isna(cluster_key):
+                    cluster_key = row.k
             else:
                 if cur:
                     clusters.append(cur)
-                cur, anchor, sources = [row], row.p, {row.s}
+                cur, anchor, sources, cluster_key = [row], row.p, {row.s}, row.k
         if cur:
             clusters.append(cur)
         for members in clusters:

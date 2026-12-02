@@ -639,9 +639,10 @@ class TestFeaturesV2:
 
 
 def _listing(source, price, area=35.0, bedrooms=1.0, posted="2026-11-01T00:00:00+00:00",
-             district="วัฒนา", ptype="ห้องชุด (คอนโดมิเนียม)"):
+             district="วัฒนา", ptype="ห้องชุด (คอนโดมิเนียม)", project_key="towerA"):
     return {"property_type": ptype, "district": district, "area_sqm": area,
-            "bedrooms": bedrooms, "price_thb": price, "source": source, "date_posted": posted}
+            "bedrooms": bedrooms, "price_thb": price, "source": source, "date_posted": posted,
+            "project_key": project_key}
 
 
 def test_dedupe_near_drops_cross_site_copy():
@@ -687,3 +688,66 @@ def test_clean_reports_near_dup_count(sample):
 def test_clean_report_omits_near_dup_when_not_recorded(sample):
     _, report = clean(sample.copy())
     assert "dropped_near_dup" not in report
+
+
+def test_dedupe_near_nan_bedrooms_group():
+    merged = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, bedrooms=np.nan),
+        _listing("hipflat", 2_020_000, bedrooms=np.nan),
+    ])
+    assert len(pdata.dedupe_near(merged)) == 1
+    # A NaN-bedroom row and a 1-bed row are different groups: both stay.
+    apart = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, bedrooms=np.nan),
+        _listing("hipflat", 2_020_000, bedrooms=1.0),
+    ])
+    assert len(pdata.dedupe_near(apart)) == 2
+
+
+def test_dedupe_near_keeps_latest():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, posted="2026-11-01T00:00:00+00:00"),
+        _listing("hipflat", 2_010_000, posted="2026-11-05T00:00:00+00:00"),
+    ])
+    out = pdata.dedupe_near(df)
+    assert len(out) == 1
+    assert out["source"].iloc[0] == "hipflat"
+
+
+def test_dedupe_near_same_source_in_cluster():
+    # Sorted by price: dotproperty 2.000M opens a cluster, hipflat 2.010M joins it (within
+    # 1.5% and a new source). The second dotproperty at 2.020M is within tolerance of the
+    # anchor but its source is already in the cluster, so it opens a new cluster.
+    # Clusters: {dotproperty 2.000M, hipflat 2.010M} -> 1 row kept; {dotproperty 2.020M} -> 1 row.
+    # Total: 2.
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("hipflat", 2_010_000),
+        _listing("dotproperty", 2_020_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_different_projects_kept():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, project_key="towerA"),
+        _listing("hipflat", 2_000_000, project_key="towerB"),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+    # An unknown project does not block a merge.
+    unknown = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, project_key=None),
+        _listing("hipflat", 2_000_000, project_key="towerB"),
+    ])
+    assert len(pdata.dedupe_near(unknown)) == 1
+
+
+def test_dedupe_near_leaves_unkeyed_rows_untouched():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=np.nan),
+        _listing("hipflat", 2_000_000, area=np.nan),
+        _listing("dotproperty", 2_000_000, ptype=np.nan),
+        _listing("hipflat", 2_000_000, district=None),
+    ])
+    out = pdata.dedupe_near(df)
+    assert len(out) == 4
