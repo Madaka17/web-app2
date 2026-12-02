@@ -227,6 +227,52 @@ def _spread_by_project(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+NEAR_DUP_PRICE_TOL = 0.015
+
+
+def dedupe_near(df: pd.DataFrame, price_tol: float = NEAR_DUP_PRICE_TOL) -> pd.DataFrame:
+    """Keep one row per cross-site copy of a listing.
+
+    Rows are grouped by type, district, rounded area and bedrooms. Inside a group,
+    prices are walked in order; a row joins the open cluster while its price is within
+    price_tol of the cluster's first price and its source is not already in it. Same-site
+    pairs are never merged. The latest posting in each cluster is kept.
+    """
+    posted = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
+    frame = pd.DataFrame({
+        "t": df["property_type"].to_numpy(),
+        "d": df["district"].to_numpy(),
+        "a": df["area_sqm"].round().to_numpy(),
+        "b": df["bedrooms"].to_numpy(),
+        "p": df["price_thb"].to_numpy(dtype=float),
+        "s": df["source"].to_numpy(),
+        "posted": posted.fillna(pd.Timestamp(0, tz="UTC")).to_numpy(),
+        "pos": np.arange(len(df)),
+    })
+    drop: list[int] = []
+    for _, grp in frame.groupby(["t", "d", "a", "b"], dropna=False, sort=False):
+        clusters: list[list] = []
+        cur: list = []
+        anchor = np.nan
+        sources: set = set()
+        for row in grp.sort_values("p", kind="stable").itertuples(index=False):
+            if cur and row.p <= anchor * (1 + price_tol) and row.s not in sources:
+                cur.append(row)
+                sources.add(row.s)
+            else:
+                if cur:
+                    clusters.append(cur)
+                cur, anchor, sources = [row], row.p, {row.s}
+        if cur:
+            clusters.append(cur)
+        for members in clusters:
+            keeper = max(members, key=lambda r: r.posted)
+            drop.extend(r.pos for r in members if r.pos != keeper.pos)
+    keep = np.ones(len(df), dtype=bool)
+    keep[drop] = False
+    return df.iloc[np.flatnonzero(keep)]
+
+
 def load_raw() -> pd.DataFrame:
     cols = ["project_name", "property_type", "bedrooms", "bathrooms", "area_sqm", "price_thb",
             "sub_district", "district", "province", "date_posted", "latitude", "longitude",
@@ -262,10 +308,13 @@ def load_raw() -> pd.DataFrame:
     df = df.drop_duplicates(
         ["property_type", "area_sqm", "price_thb", "bedrooms", "district"],
         keep="last")
+    before_near = len(df)
+    df = dedupe_near(df)
+    dropped_near = before_near - len(df)
     date = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
     df = df[date.notna()]
     year = (date[date.notna()].dt.year + 543).astype(int)
-    return pd.DataFrame({
+    out = pd.DataFrame({
         "collateral_type": df["property_type"],
         "province": df["province"],
         "district": df["district"],
@@ -291,6 +340,8 @@ def load_raw() -> pd.DataFrame:
         "posted": date[date.notna()],
         TARGET: df["price_thb"],
     })
+    out.attrs["dropped_near_dup"] = dropped_near
+    return out
 
 
 # A monthly price in the title ("13,000 บาทต่อเดือน") or a rent-only title is a
@@ -311,6 +362,9 @@ def clean(df: pd.DataFrame, ppsqm_trim: tuple[float, float] = PPSQM_TRIM) -> tup
     """Drop unusable rows. Returns the cleaned frame and a report of what went."""
     n0 = len(df)
     report = {"rows_in": n0}
+    # Read before any pandas operation: attrs are not guaranteed to survive filtering.
+    if "dropped_near_dup" in df.attrs:
+        report["dropped_near_dup"] = df.attrs["dropped_near_dup"]
 
     df = df.dropna(subset=[TARGET, "area_sqm", "collateral_type", "district", "province"])
     report["dropped_null"] = n0 - len(df)

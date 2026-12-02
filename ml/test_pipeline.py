@@ -636,3 +636,54 @@ class TestFeaturesV2:
             warnings.simplefilter("error", RuntimeWarning)
             f = add_features(probe, ref)
         assert f["proj_area_ratio"].iloc[0] == 0.0
+
+
+def _listing(source, price, area=35.0, bedrooms=1.0, posted="2026-11-01T00:00:00+00:00",
+             district="วัฒนา", ptype="ห้องชุด (คอนโดมิเนียม)"):
+    return {"property_type": ptype, "district": district, "area_sqm": area,
+            "bedrooms": bedrooms, "price_thb": price, "source": source, "date_posted": posted}
+
+
+def test_dedupe_near_drops_cross_site_copy():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=35.0),
+        _listing("hipflat", 2_020_000, area=35.4),
+    ])
+    assert len(pdata.dedupe_near(df)) == 1
+
+
+def test_dedupe_near_keeps_distinct_units():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=35.0),
+        _listing("hipflat", 2_100_000, area=35.4),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_keeps_same_site_pair():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("dotproperty", 2_020_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_chain_not_transitive():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("hipflat", 2_025_000),
+        _listing("ddproperty", 2_050_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_clean_reports_near_dup_count(sample):
+    df = sample.copy()
+    df.attrs["dropped_near_dup"] = 3
+    _, report = clean(df)
+    assert report["dropped_near_dup"] == 3
+
+
+def test_clean_report_omits_near_dup_when_not_recorded(sample):
+    _, report = clean(sample.copy())
+    assert "dropped_near_dup" not in report
