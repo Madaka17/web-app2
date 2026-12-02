@@ -31,6 +31,7 @@ from prepare_data import (
 from progress import Progress
 from train_models import (
     OUT, app_views, as_categorical, build_models, fit_all, metrics, predict_prices,
+    type_weights,
 )
 
 VIEWS = ("click", "dropdown", "listing")
@@ -48,11 +49,16 @@ class Config:
     name: str
     extra_features: tuple[str, ...] = ()
     quick: bool = False
+    type_weight_power: float = 0.0
 
 
 CONFIGS: dict[str, Config] = {"baseline": Config("baseline"),
                               "features_v2": Config("features_v2", extra_features=EXTRA_V2),
-                              "text_v3": Config("text_v3", extra_features=EXTRA_V2 + EXTRA_V3)}
+                              "text_v3": Config("text_v3", extra_features=EXTRA_V2 + EXTRA_V3),
+                              "text_v3_w03": Config("text_v3_w03", extra_features=EXTRA_V2 + EXTRA_V3,
+                                                    type_weight_power=0.3),
+                              "text_v3_w05": Config("text_v3_w05", extra_features=EXTRA_V2 + EXTRA_V3,
+                                                    type_weight_power=0.5)}
 BEST = "features_v2"
 
 
@@ -143,8 +149,9 @@ def run(config: Config, progress: Progress | None = None) -> dict:
 
     X_fit = fit_frame[features]
     models = make_models(config.quick)
+    sample_weight = type_weights(fit_frame["collateral_type"], config.type_weight_power)
     fit_all(models, X_fit, as_categorical(X_fit, categories), log_ppsqm(fit_frame),
-            progress=progress)
+            progress=progress, sample_weight=sample_weight)
 
     progress.start("pick weights")
     click = views[PRIMARY]
@@ -154,17 +161,24 @@ def run(config: Config, progress: Progress | None = None) -> dict:
 
     progress.start("score val")
     scored = {}
+    per_type = {}
     for name in VIEWS:
         frame = views[name]
         y = frame[TARGET].to_numpy(dtype=float)
         pred = _predict(models, frame, features, categories)
         blend = sum(weights[n] * pred[n] for n in weights)
         scored[name] = {"rows": len(frame), **metrics(y, blend)}
+        if name == PRIMARY:
+            for t, idx in frame.groupby("collateral_type").indices.items():
+                per_type[t] = {"rows": len(idx),
+                               **{k: v for k, v in metrics(y[idx], blend[idx]).items()
+                                  if k in ("MdAPE", "Within_10Pct")}}
     progress.done()
 
     return {
         "config": asdict(config),
         "views": scored,
+        "per_type": {PRIMARY: per_type},
         "weights": weights,
         "features": features,
         "seconds": round(time.monotonic() - started, 1),
@@ -191,6 +205,24 @@ def accept(base: dict, cand: dict, max_view_loss: float = 0.2) -> tuple[bool, st
     return True, (f"mean MdAPE {base_mdape:.2f} -> {cand_mdape:.2f}, "
                   f"mean R2 {base_r2:.4f} -> {cand_r2:.4f}, no view worse by more than "
                   f"{max_view_loss:.2f} points")
+
+
+def accept_per_type(base: dict, cand: dict, max_type_loss: float = 0.3) -> tuple[bool, str]:
+    """Accept only when the mean click MdAPE over the types falls, and no type's
+    click MdAPE worsens by more than max_type_loss points.
+    base and cand map property type -> {"MdAPE", ...}."""
+    types = list(base)
+    base_mean = np.mean([base[t]["MdAPE"] for t in types])
+    cand_mean = np.mean([cand[t]["MdAPE"] for t in types])
+    if not cand_mean < base_mean:
+        return False, f"mean type MdAPE not lower ({cand_mean:.2f} vs {base_mean:.2f})"
+    for t in types:
+        loss = cand[t]["MdAPE"] - base[t]["MdAPE"]
+        if loss > max_type_loss + 1e-9:
+            return False, (f"{t} MdAPE worse by {loss:.2f} points "
+                           f"(limit {max_type_loss:.2f})")
+    return True, (f"mean type MdAPE {base_mean:.2f} -> {cand_mean:.2f}, "
+                  f"no type worse by more than {max_type_loss:.2f} points")
 
 
 def log_result(result: dict, decision: dict | None,
@@ -225,6 +257,10 @@ def print_table(result: dict) -> None:
     r2 = np.mean([result["views"][v]["R2"] for v in VIEWS])
     mdape = np.mean([result["views"][v]["MdAPE"] for v in VIEWS])
     print(f"{'mean':<10}{'':>8}{r2:>10.4f}{mdape:>9.2f}%")
+    for v, types in result.get("per_type", {}).items():
+        print(f"\n{v} by type:")
+        for t, m in types.items():
+            print(f"  {t:<12}{m['rows']:>8,}{m['MdAPE']:>10.2f}%{m['Within_10Pct']:>8.1f}%")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -253,7 +289,12 @@ def main(argv: list[str] | None = None) -> None:
 
     decision = None
     if reference is not None:
-        accepted, reason = accept(reference["views"], result["views"])
+        ref_types = reference.get("per_type", {}).get(PRIMARY)
+        new_types = result.get("per_type", {}).get(PRIMARY)
+        if ref_types and new_types:
+            accepted, reason = accept_per_type(ref_types, new_types)
+        else:
+            accepted, reason = accept(reference["views"], result["views"])
         decision = {"against": args.against, "accepted": accepted, "reason": reason}
         print("ACCEPT" if accepted else f"REJECT: {reason}")
         if accepted:

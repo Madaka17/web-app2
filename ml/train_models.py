@@ -98,8 +98,22 @@ def build_models(iterations: int = 2000) -> dict:
     }
 
 
+def type_weights(types: pd.Series, power: float) -> np.ndarray | None:
+    """Per-row sample weights that lift rare property types.
+
+    Each row gets (n_largest_type / n_its_type) ** power, normalised to mean 1,
+    so a type with 1/9 of the largest type's rows weighs 9**power times as much.
+    Returns None when power is 0, meaning no weighting."""
+    if power == 0:
+        return None
+    counts = types.map(types.value_counts()).to_numpy(dtype=float)
+    w = (types.value_counts().max() / counts) ** power
+    return w / w.mean()
+
+
 def fit_all(models: dict, X_raw: pd.DataFrame, X_cat: pd.DataFrame,
-            y: np.ndarray, progress: Progress | None = None, prefix: str = "") -> dict:
+            y: np.ndarray, progress: Progress | None = None, prefix: str = "",
+            sample_weight: np.ndarray | None = None) -> dict:
     timings = {}
     for name, model in models.items():
         if progress is not None:
@@ -109,13 +123,14 @@ def fit_all(models: dict, X_raw: pd.DataFrame, X_cat: pd.DataFrame,
         total = params.get("iterations") or params.get("n_estimators") or 1
         kw = model_callbacks(progress, name, total)
         if name == "CatBoost":
-            model.fit(X_raw, y, **kw)
+            model.fit(X_raw, y, sample_weight=sample_weight, **kw)
         elif name == "LightGBM":
-            model.fit(X_cat, y, categorical_feature=CATEGORICAL, **kw)
+            model.fit(X_cat, y, sample_weight=sample_weight,
+                      categorical_feature=CATEGORICAL, **kw)
         else:
             if kw:
                 model.set_params(**kw)
-            model.fit(X_cat, y)
+            model.fit(X_cat, y, sample_weight=sample_weight)
             if kw:
                 model.set_params(callbacks=None)
         timings[name] = time.time() - t
