@@ -128,43 +128,55 @@ const DECISION_COMPONENTS = [
   ['district', 'decisionDistrict'],
 ];
 
+const DECISION_HINT_V2 = {
+  accept: 'decisionAcceptHintV2',
+  defer: 'decisionDeferHintV2',
+  reject: 'decisionRejectHintV2',
+};
+
 // Three-way reliability verdict on the estimate. Renders nothing without a decision.
-function DecisionBadge({ decision }) {
+// With p_within10 (v2) the score is P(error <= 10%) and the WQS components are hidden.
+export function DecisionBadge({ decision }) {
   const { t } = useLang();
   const style = decision ? DECISION_STYLE[decision.label] : null;
   if (!style) return null;
   const { Icon } = style;
   const label = t(style.label);
-  const score = decision.score.toFixed(2);
+  const v2 = typeof decision.p_within10 === 'number';
+  const scoreLabel = t(v2 ? 'decisionP10' : 'decisionScore');
+  const score = v2 ? `${Math.round(decision.score * 100)}%` : decision.score.toFixed(2);
+  const hint = t(v2 ? DECISION_HINT_V2[decision.label] : style.hint);
   return (
-    <div role="status" aria-label={`${label} ${t('decisionScore')} ${score}`} className="mt-2 space-y-1.5">
+    <div role="status" aria-label={`${label} ${scoreLabel} ${score}`} className="mt-2 space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${style.tint}`}>
           <Icon size={14} aria-hidden="true" />
           {label}
         </span>
-        <span className="text-xs tabular-nums text-ink-secondary">{`${t('decisionScore')} ${score}`}</span>
+        <span className="text-xs tabular-nums text-ink-secondary">{`${scoreLabel} ${score}`}</span>
       </div>
-      <p className="text-[11px] text-ink-secondary">{t(style.hint)}</p>
-      <details className="text-xs">
-        <summary className="cursor-pointer text-ink-secondary">{t('decisionScore')}</summary>
-        <ul className="mt-2 space-y-1.5">
-          {DECISION_COMPONENTS.map(([key, labelKey]) => {
-            const v = decision.components[key];
-            return (
-              <li key={key}>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-ink-secondary">{t(labelKey)}</span>
-                  <span className="tabular-nums text-ink-primary">{`${Math.round(v * 100)}%`}</span>
-                </div>
-                <div aria-hidden="true" className="mt-1 h-1 w-full overflow-hidden rounded-full bg-surface-soft">
-                  <div className="h-full rounded-full bg-[#DC2626]/25" style={{ width: `${v * 100}%` }} />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      </details>
+      <p className="text-[11px] text-ink-secondary">{hint}</p>
+      {!v2 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-ink-secondary">{t('decisionScore')}</summary>
+          <ul className="mt-2 space-y-1.5">
+            {DECISION_COMPONENTS.map(([key, labelKey]) => {
+              const v = decision.components[key];
+              return (
+                <li key={key}>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-ink-secondary">{t(labelKey)}</span>
+                    <span className="tabular-nums text-ink-primary">{`${Math.round(v * 100)}%`}</span>
+                  </div>
+                  <div aria-hidden="true" className="mt-1 h-1 w-full overflow-hidden rounded-full bg-surface-soft">
+                    <div className="h-full rounded-full bg-[#DC2626]/25" style={{ width: `${v * 100}%` }} />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
@@ -326,6 +338,9 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
   const usable = isUsableResult(result);
   const failed = Boolean(error) || (Boolean(result) && !usable);
   const showResult = inCoverage && !failed && Boolean(result);
+  // Range-first only when the model gave a verdict that is not "accept". Without a decision
+  // there is no accuracy claim to qualify, so the single-price layout is used.
+  const rangeFirst = showResult && Boolean(result.decision) && result.decision.label !== 'accept';
   // The stale result belongs to the current target only when its lat and lng match.
   const resultIsCurrent = Boolean(resultPayload) && resultPayload.lat === payload?.lat && resultPayload.lng === payload?.lng;
   // The explanation is fetched only for the result on screen, after its prediction has settled.
@@ -509,9 +524,7 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
             <div className="space-y-2.5">
               <div className="rounded-2xl border border-line bg-gradient-to-br from-white to-red-50/40 p-4 shadow-sm">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">{t('priceEstimate')}</p>
-                {result.decision?.label === 'accept' ? (
-                  <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{fmtBaht(result.predictedPrice)}</p>
-                ) : (
+                {rangeFirst ? (
                   <>
                     <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{`${fmtBaht(result.lowerBound)} – ${fmtBaht(result.upperBound)}`}</p>
                     <p className="mt-1 text-xs text-ink-secondary">
@@ -519,6 +532,8 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
                     </p>
                     <p className="mt-1 text-[11px] text-amber-700">{t('lowAccuracyNote')}</p>
                   </>
+                ) : (
+                  <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{fmtBaht(result.predictedPrice)}</p>
                 )}
                 <DecisionBadge decision={result.decision} />
                 <RangeBar
@@ -534,7 +549,7 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
                     <span>{t('estateUnmeasured')}</span>
                   </p>
                 )}
-                {isLandCollateral(result.meta.collateral_type) && (
+                {!rangeFirst && isLandCollateral(result.meta.collateral_type) && (
                   <p className="mt-2 flex items-start gap-1.5 text-[11px] text-amber-700">
                     <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                     <span>{t('landLowAccuracy')}</span>
