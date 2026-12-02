@@ -24,7 +24,7 @@ out-of-coverage notice and no price, and no request is sent to the model.
 
 Price predictions come from a CatBoost + LightGBM + XGBoost ensemble trained on
 scraped asking prices (dotproperty, ddproperty, hipflat, baania), each priced
-against comparable listings in the same project and within 1–2 km. Test R² 0.858 when the location is a map click (0.763 from the sub-district list alone).
+against comparable listings in the same project and within 1–2 km. Test R² 0.865 and MdAPE 11.9% when the location is a map click; R² 0.735 from the sub-district list alone. Single-price estimates are shown only where the measured error is ≤ 10% (condos today); other estimates are shown as a range.
 
 See [ml/README.md](ml/README.md) for accuracy figures, what the model does and
 does not use, and how to retrain.
