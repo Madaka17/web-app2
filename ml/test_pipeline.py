@@ -803,3 +803,10 @@ def test_dedupe_near_leaves_unkeyed_rows_untouched():
     ])
     out = pdata.dedupe_near(df)
     assert len(out) == 4
+
+
+def test_type_weight_power_default_zero():
+    """The served model is trained without type weighting: per-type validation rejected
+    power 0.3 and 0.5, so the winner is power 0, which makes type_weights return None."""
+    import train_models
+    assert train_models.TYPE_WEIGHT_POWER == 0.0

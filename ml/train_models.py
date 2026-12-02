@@ -50,6 +50,10 @@ OUT.mkdir(exist_ok=True)
 
 SEED = 42
 
+# Chosen on validation 2026-12-02: per-type sample weighting power 0 (none) won.
+# Powers 0.3 and 0.5 were rejected per type, so the served models are unweighted.
+TYPE_WEIGHT_POWER: float = 0.0
+
 
 def as_categorical(df: pd.DataFrame, categories: dict | None = None) -> pd.DataFrame:
     """LightGBM and XGBoost need pandas `category` dtype, with the SAME category
@@ -271,7 +275,8 @@ def main() -> None:
     X_test_cat = as_categorical(X_test_raw, categories)
 
     models = build_models()
-    timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress)
+    timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress,
+                       sample_weight=type_weights(fit_frame["collateral_type"], TYPE_WEIGHT_POWER))
 
     # --- ensemble weights, chosen on validation only -----------------------
     progress.start("pick weights")
@@ -358,7 +363,8 @@ def main() -> None:
     progress.done()
     serve_models = build_models()
     fit_all(serve_models, X_all_raw, X_all_cat, y_all, progress=progress,
-            prefix="refit serve: ")
+            prefix="refit serve: ",
+            sample_weight=type_weights(serve_frame["collateral_type"], TYPE_WEIGHT_POWER))
 
     progress.start("write bundle")
     importance = dict(zip(FEATURES, serve_models["CatBoost"].get_feature_importance()))
@@ -392,6 +398,7 @@ def main() -> None:
         "categories": categories,
         "reference": serve_ref,
         "log_target": "log_ppsqm",
+        "type_weight_power": TYPE_WEIGHT_POWER,
     }, OUT / "ensemble.joblib", compress=3)
 
     (OUT / "metrics.json").write_text(json.dumps({

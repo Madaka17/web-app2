@@ -10,6 +10,9 @@ import { useExplanation } from '../lib/useExplanation.js';
 import { barWidth, groupLabelKey, signedPct } from '../lib/explanation';
 import { YEAR_MAX, YEAR_MIN } from '../lib/defaults';
 
+// Served model does not use land_sqwa, floors or corner yet (text_v3 rejected 2026-12-02).
+const SHOW_PLOT_FACTS = false;
+
 const PROPERTY_TYPES = [
   ['condo', 'condo'],
   ['house', 'house'],
@@ -451,15 +454,15 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
             <div className="col-span-2">
               <NumberField label={t('buildingAge')} value={form.buildingAge} min={0} max={100} integer optional onChange={(buildingAge) => patch({ buildingAge })} />
             </div>
-            {(form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
+            {SHOW_PLOT_FACTS && (form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
               <div className="col-span-2">
                 <NumberField label={t('landSqwa')} value={form.landSqwa} min={5} max={20000} optional onChange={(landSqwa) => patch({ landSqwa })} />
               </div>
             )}
-            {(form.propertyType === 'house' || form.propertyType === 'townhome') && (
+            {SHOW_PLOT_FACTS && (form.propertyType === 'house' || form.propertyType === 'townhome') && (
               <NumberField label={t('floors')} value={form.floors} min={1} max={5} integer optional onChange={(floors) => patch({ floors })} />
             )}
-            {(form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
+            {SHOW_PLOT_FACTS && (form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
               <label className="col-span-2 flex items-center gap-2 text-xs font-medium text-ink-primary">
                 <input
                   type="checkbox"
