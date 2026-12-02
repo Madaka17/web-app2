@@ -442,14 +442,20 @@ class TestApi:
         assert r.status_code == 200
         body = r.get_json()
         seg = body["meta"]["collateral_type"]
-        table = bundle["decision"]["calibration_dropdown"]
+        # The API serves the v2 learned-confidence table when the bundle has it,
+        # and the v1 WQS table otherwise. Either way the dropdown table is used.
+        if "decision_v2" in bundle and "confidence" in bundle:
+            table = bundle["decision_v2"]["calibration_dropdown"]
+        else:
+            table = bundle["decision"]["calibration_dropdown"]
         expected = table.get(seg, table["__default__"])
         assert body["decision"]["alpha"] == expected["alpha"]
         assert body["decision"]["beta"] == expected["beta"]
 
     def test_missing_decision_table_gives_null(self, client, monkeypatch):
         import api
-        slim = {k: v for k, v in api.BUNDLE.items() if k != "decision"}
+        no_tables = {"decision", "decision_v2", "confidence"}
+        slim = {k: v for k, v in api.BUNDLE.items() if k not in no_tables}
         monkeypatch.setattr(api, "BUNDLE", slim)
         r = client.post("/api/predict", json={
             "lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo"})

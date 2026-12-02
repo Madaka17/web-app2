@@ -25,6 +25,7 @@ from decision import (
     wqs,
 )
 from prepare_data import PROPERTY_TYPES
+from score_listings import body_for
 
 
 def _featured(sd=0.0, band=0.0, dt=0.0, n=1) -> pd.DataFrame:
@@ -277,25 +278,6 @@ def test_fit_confidence_view_small_type_never_falls_back(stub_prices):
     assert thresholds[small]["accept_share"] == 0.0
 
 
-def _confidence_frame(n=4) -> pd.DataFrame:
-    return pd.DataFrame({
-        "collateral_type": [PROPERTY_TYPES[0]] * n,
-        "knn_iqr": [0.1] * n,
-        "proj_n": [5.0] * n,
-        "knn_dist_m": [120.0] * n,
-        "comp_n": [3.0] * n,
-        "bedrooms": [2.0] * n,
-        "building_age": [-1.0] * n,
-        "project_key": [None] * n,
-        "sd_n": [30.0] * n,
-        "band_n": [30.0] * n,
-        "dt_n": [30.0] * n,
-    })
-
-
-from score_listings import body_for  # noqa: E402
-
-
 def _row(**over) -> dict:
     row = {
         "listing_id": "L1",
@@ -357,18 +339,19 @@ def test_fit_type_threshold_hits_target():
 
 
 def test_fit_type_threshold_margin_rejects_lucky_small_slice():
-    # Seed 3 gives 60 rows with ape ~ U(0, 20). On the full slice the plain
-    # median is 9.964 (<= 10) but the bootstrap 80th percentile of the median
-    # is 11.67 (> 10), so the margin must reject the whole slice. Any sub-slice
-    # that still passes must carry a p80 within the target.
+    # Seed 3 gives 60 rows with ape ~ U(0, 20). p is constant, so the only
+    # candidate is the full slice. Its plain median is 9.964 (<= 10), so the
+    # old rule would accept it, but the bootstrap 80th percentile of the median
+    # is 11.67 (> 10), so the margin must reject it.
     rng = np.random.default_rng(3)
     ape = rng.uniform(0.0, 20.0, 60)
-    p = np.linspace(0.0, 1.0, 60)
-    assert np.median(ape) <= ACCEPT_MDAPE
+    p = np.full(60, 0.5)
+    old_rule_accepts = len(ape) >= MIN_ACCEPT_ROWS and float(np.median(ape)) <= ACCEPT_MDAPE
+    assert old_rule_accepts
     result = fit_type_threshold(p, ape)
 
-    if result["alpha"] is not None:
-        assert result["accept_mdape_p80"] <= ACCEPT_MDAPE
+    assert result["alpha"] is None
+    assert result["accept_mdape_p80"] is None
     assert result == fit_type_threshold(p, ape)
 
 
