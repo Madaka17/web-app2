@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from prepare_data import FEATURES, add_features
+from prepare_data import BASE_FEATURES, EXTRA_V2, add_features
 from explain import GROUPS, ensemble_shap, group_shap, shap_each
 
 HERE = Path(__file__).parent
@@ -49,7 +49,7 @@ def shaps(bundle, featured):
 
 def _model_input(name: str, bundle: dict, featured: pd.DataFrame) -> pd.DataFrame:
     from prepare_data import CATEGORICAL
-    X_raw = featured[FEATURES]
+    X_raw = featured[bundle["features"]]
     if name == "CatBoost":
         return X_raw
     X_cat = X_raw.copy()
@@ -61,13 +61,13 @@ def _model_input(name: str, bundle: dict, featured: pd.DataFrame) -> pd.DataFram
 def test_groups_partition_features():
     members = [f for fs in GROUPS.values() for f in fs]
     assert len(members) == len(set(members)), "a feature appears in two groups"
-    assert set(members) == set(FEATURES)
+    assert set(members) == set(BASE_FEATURES) | set(EXTRA_V2)
 
 
 def test_each_model_is_additive(bundle, featured, shaps):
     for name, model in bundle["models"].items():
         phi, base = shaps[name]
-        assert phi.shape == (len(featured), len(FEATURES))
+        assert phi.shape == (len(featured), len(bundle["features"]))
         assert base.shape == (len(featured),)
         pred = np.asarray(model.predict(_model_input(name, bundle, featured)), dtype=float)
         np.testing.assert_allclose(base + phi.sum(1), pred, atol=1e-3, err_msg=name)
@@ -84,7 +84,7 @@ def test_ensemble_is_weighted_sum(bundle, shaps, featured):
 
 def test_group_shap_sums_to_total(bundle, shaps, featured):
     phi, _ = ensemble_shap(bundle, featured)
-    grouped = group_shap(phi)
+    grouped = group_shap(phi, bundle["features"])
     assert list(grouped.columns) == list(GROUPS)
     assert len(grouped) == len(featured)
     np.testing.assert_allclose(grouped.sum(axis=1).to_numpy(), phi.sum(1), atol=1e-9)
@@ -94,13 +94,14 @@ def test_unknown_location_is_finite(bundle, featured):
     phi, base = ensemble_shap(bundle, featured)
     assert np.isfinite(phi).all()
     assert np.isfinite(base).all()
-    assert np.isfinite(group_shap(phi).to_numpy()).all()
+    assert np.isfinite(group_shap(phi, bundle["features"]).to_numpy()).all()
 
 
 def test_nopreccalc_matches_auto_for_catboost(bundle, featured):
     from explain import shap_each_catboost
-    auto = shap_each_catboost(bundle["models"]["CatBoost"], featured, shap_mode="Auto")
-    single = shap_each_catboost(bundle["models"]["CatBoost"], featured, shap_mode="NoPreCalc")
+    feats = bundle["features"]
+    auto = shap_each_catboost(bundle["models"]["CatBoost"], featured, feats, shap_mode="Auto")
+    single = shap_each_catboost(bundle["models"]["CatBoost"], featured, feats, shap_mode="NoPreCalc")
     np.testing.assert_allclose(single, auto, atol=1e-6)
 
 
@@ -117,3 +118,13 @@ def test_shap_metrics_shape():
         assert -1.0 <= rho <= 1.0
     for stats in m["bootstrap"].values():
         assert 0.0 <= stats["share_same_rank"] <= 1.0
+
+
+def test_new_features_are_grouped_and_labelled():
+    from api import FEATURE_LABELS
+    assert "knn_sz_ppsqm" in GROUPS["location"] and "knn_sz_dist_m" in GROUPS["location"]
+    assert "knn_iqr" in GROUPS["location"]
+    assert "proj_area_ratio" in GROUPS["size"]
+    for name in EXTRA_V2:
+        assert name in FEATURE_LABELS, name
+

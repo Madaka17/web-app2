@@ -1,0 +1,8 @@
+# Only the model API sources and trained models go into the image.
+*
+!ml/requirements.txt
+!ml/*.py
+!ml/models
+!ml/models/**
+ml/test_*.py
+ml/__pycache__

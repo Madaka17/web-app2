@@ -1,0 +1,497 @@
+{
+ "seed": 3,
+ "floors": 2,
+ "vertical_dims": false,
+ "font_px": 22,
+ "degrade": false,
+ "font": "tahomabd.ttf",
+ "floor_sizes": [
+  {
+   "floor": 1,
+   "width_m": 7.33,
+   "length_m": 9.78
+  },
+  {
+   "floor": 2,
+   "width_m": 15.48,
+   "length_m": 11.35
+  }
+ ],
+ "rooms": [
+  {
+   "floor": 1,
+   "name": "ห้องนั่งเล่น",
+   "width_m": 3.11,
+   "length_m": 6.06,
+   "rect": [
+    40,
+    97,
+    201,
+    411
+   ]
+  },
+  {
+   "floor": 1,
+   "name": "ระเบียง",
+   "width_m": 2.14,
+   "length_m": 6.06,
+   "rect": [
+    201,
+    97,
+    312,
+    411
+   ]
+  },
+  {
+   "floor": 1,
+   "name": "บันได",
+   "width_m": 2.08,
+   "length_m": 6.06,
+   "rect": [
+    312,
+    97,
+    420,
+    411
+   ]
+  },
+  {
+   "floor": 1,
+   "name": "โถง",
+   "width_m": 2.77,
+   "length_m": 3.72,
+   "rect": [
+    40,
+    411,
+    184,
+    604
+   ]
+  },
+  {
+   "floor": 1,
+   "name": "ห้องน้ำ",
+   "width_m": 4.56,
+   "length_m": 3.72,
+   "rect": [
+    184,
+    411,
+    420,
+    604
+   ]
+  },
+  {
+   "floor": 2,
+   "name": "ครัว",
+   "width_m": 15.48,
+   "length_m": 8.09,
+   "rect": [
+    480,
+    97,
+    1283,
+    517
+   ]
+  },
+  {
+   "floor": 2,
+   "name": "ที่จอดรถ",
+   "width_m": 7.9,
+   "length_m": 3.26,
+   "rect": [
+    480,
+    517,
+    890,
+    686
+   ]
+  },
+  {
+   "floor": 2,
+   "name": "ระเบียง",
+   "width_m": 2.03,
+   "length_m": 3.26,
+   "rect": [
+    890,
+    517,
+    995,
+    686
+   ]
+  },
+  {
+   "floor": 2,
+   "name": "ห้องน้ำ",
+   "width_m": 3.01,
+   "length_m": 3.26,
+   "rect": [
+    995,
+    517,
+    1151,
+    686
+   ]
+  },
+  {
+   "floor": 2,
+   "name": "โถง",
+   "width_m": 2.54,
+   "length_m": 3.26,
+   "rect": [
+    1151,
+    517,
+    1283,
+    686
+   ]
+  }
+ ],
+ "labels": [
+  {
+   "text": "แปลนชั้น 1",
+   "kind": "heading",
+   "vertical": false,
+   "room": null,
+   "bbox": [
+    175,
+    9,
+    284,
+    27
+   ],
+   "collides": false
+  },
+  {
+   "text": "7.33 x 9.78",
+   "kind": "floor_dim",
+   "vertical": false,
+   "room": null,
+   "bbox": [
+    168,
+    63,
+    291,
+    79
+   ],
+   "collides": false
+  },
+  {
+   "text": "ห้องนั่งเล่น",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 0,
+   "font_px": 22,
+   "marks_ok": false,
+   "bbox": [
+    68,
+    236,
+    174,
+    253
+   ],
+   "collides": false
+  },
+  {
+   "text": "3.11 x 6.06",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 0,
+   "bbox": [
+    58,
+    258,
+    182,
+    274
+   ],
+   "collides": false
+  },
+  {
+   "text": "ระเบียง",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 1,
+   "font_px": 18,
+   "marks_ok": true,
+   "bbox": [
+    228,
+    238,
+    286,
+    254
+   ],
+   "collides": false
+  },
+  {
+   "text": "2.14 x 6.06",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 18,
+   "room": 1,
+   "bbox": [
+    206,
+    258,
+    306,
+    272
+   ],
+   "collides": false
+  },
+  {
+   "text": "บันได",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 2,
+   "font_px": 18,
+   "marks_ok": true,
+   "bbox": [
+    343,
+    238,
+    388,
+    254
+   ],
+   "collides": false
+  },
+  {
+   "text": "2.08 x 6.06",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 18,
+   "room": 2,
+   "bbox": [
+    316,
+    258,
+    415,
+    272
+   ],
+   "collides": false
+  },
+  {
+   "text": "โถง",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 3,
+   "font_px": 22,
+   "marks_ok": true,
+   "bbox": [
+    93,
+    488,
+    131,
+    506
+   ],
+   "collides": false
+  },
+  {
+   "text": "2.77 x 3.72",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 3,
+   "bbox": [
+    50,
+    512,
+    173,
+    528
+   ],
+   "collides": false
+  },
+  {
+   "text": "ห้องน้ำ",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 4,
+   "font_px": 22,
+   "marks_ok": false,
+   "bbox": [
+    267,
+    490,
+    336,
+    506
+   ],
+   "collides": false
+  },
+  {
+   "text": "4.56 x 3.72",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 4,
+   "bbox": [
+    240,
+    511,
+    363,
+    527
+   ],
+   "collides": false
+  },
+  {
+   "text": "แปลนชั้น 2",
+   "kind": "heading",
+   "vertical": false,
+   "room": null,
+   "bbox": [
+    826,
+    9,
+    936,
+    27
+   ],
+   "collides": false
+  },
+  {
+   "text": "15.48 x 11.35",
+   "kind": "floor_dim",
+   "vertical": false,
+   "room": null,
+   "bbox": [
+    806,
+    63,
+    956,
+    79
+   ],
+   "collides": false
+  },
+  {
+   "text": "ครัว",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 5,
+   "font_px": 22,
+   "marks_ok": true,
+   "bbox": [
+    862,
+    289,
+    900,
+    306
+   ],
+   "collides": false
+  },
+  {
+   "text": "15.48 x 8.09",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 5,
+   "bbox": [
+    812,
+    310,
+    950,
+    326
+   ],
+   "collides": false
+  },
+  {
+   "text": "ที่จอดรถ",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 6,
+   "font_px": 22,
+   "marks_ok": false,
+   "bbox": [
+    642,
+    582,
+    728,
+    600
+   ],
+   "collides": false
+  },
+  {
+   "text": "7.90 x 3.26",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 6,
+   "bbox": [
+    623,
+    606,
+    746,
+    622
+   ],
+   "collides": false
+  },
+  {
+   "text": "ระเบียง",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 7,
+   "font_px": 16,
+   "marks_ok": true,
+   "bbox": [
+    916,
+    586,
+    968,
+    600
+   ],
+   "collides": false
+  },
+  {
+   "text": "2.03 x 3.26",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 16,
+   "room": 7,
+   "bbox": [
+    898,
+    604,
+    988,
+    618
+   ],
+   "collides": false
+  },
+  {
+   "text": "ห้องน้ำ",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 8,
+   "font_px": 22,
+   "marks_ok": false,
+   "bbox": [
+    1038,
+    584,
+    1107,
+    600
+   ],
+   "collides": false
+  },
+  {
+   "text": "3.01 x 3.26",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 8,
+   "bbox": [
+    1011,
+    605,
+    1134,
+    621
+   ],
+   "collides": false
+  },
+  {
+   "text": "โถง",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 9,
+   "font_px": 22,
+   "marks_ok": true,
+   "bbox": [
+    1198,
+    582,
+    1236,
+    600
+   ],
+   "collides": false
+  },
+  {
+   "text": "2.54 x 3.26",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 9,
+   "bbox": [
+    1155,
+    606,
+    1278,
+    622
+   ],
+   "collides": false
+  }
+ ],
+ "layout_collisions": 0
+}

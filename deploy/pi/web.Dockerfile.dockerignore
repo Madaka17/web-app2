@@ -1,0 +1,12 @@
+# Keep secrets, data, the model API and local builds out of the web build.
+.git
+.env
+.env.*
+node_modules
+dist
+ml
+Data
+docs
+*.zip
+*.ipynb
+*.log

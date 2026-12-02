@@ -78,13 +78,13 @@ not know:
 
 | input | what the model gets | rows | R² | MdAPE | within ±20% |
 |---|---|---|---|---|---|
-| **map click** (headline) | pin, type, size; project snapped from the pin | 13,928 | **0.857** | **11.7%** | **71.5%** |
-| sub-district dropdown | type, size, sub-district - no pin | 17,808 | 0.757 | 22.5% | 45.4% |
-| full listing | everything the listing states | 17,808 | 0.850 | 12.6% | 67.5% |
+| **map click** (headline) | pin, type, size; project snapped from the pin | 16,071 | **0.873** | **11.5%** | **72.1%** |
+| sub-district dropdown | type, size, sub-district - no pin | 22,926 | 0.751 | 22.4% | 45.5% |
+| full listing | everything the listing states | 22,926 | 0.836 | 13.3% | 65.6% |
 
-Per model on the map-click view: CatBoost R² 0.856, LightGBM 0.856, XGBoost
-0.847, ensemble (0.8 / 0.1 / 0.1, picked on validation) 0.857. (The previous
-2026-10-08 scrape gave 0.866; the data differs, the pipeline does not.)
+Per model on the map-click view: CatBoost R² 0.872, LightGBM 0.869, XGBoost
+0.862, ensemble (0.55 / 0.15 / 0.30, picked on validation) 0.873. (The previous
+main model, before features_v2, gave 0.857 (earlier data snapshot); see the features_v2 section below.)
 
 R² is measured on baht, so it is dominated by a handful of expensive rows, and
 some of them look like listing typos (a 1,200 sqm condo at a tenth of its
@@ -108,11 +108,11 @@ marked —.
 
 | segment | n | R² | MdAPE | within ±20% | median ratio | COD | PRD |
 |---|---|---|---|---|---|---|---|
-| all (map click) | 13,928 | 0.857 | 11.7% | 71.5% | 0.992 | 19.1 | 1.083 |
-| คอนโด | 10,158 | — | — | — | 0.993 | 14.0 | 1.041 |
-| ทาวน์เฮ้าส์ | 1,385 | — | — | — | 0.977 | 24.0 | 1.096 |
-| ที่ดิน | 469 | — | — | — | 0.967 | 76.4 | 1.711 |
-| บ้านเดี่ยว | 1,916 | — | — | — | 0.993 | 29.5 | 1.139 |
+| all (map click) | 16,071 | 0.873 | 11.5% | 72.1% | 0.994 | 17.7 | 1.071 |
+| คอนโด | 11,267 | — | — | — | 0.993 | 13.7 | 1.041 |
+| ทาวน์เฮ้าส์ | 1,704 | — | — | — | 0.997 | 21.3 | 1.113 |
+| ที่ดิน | 444 | — | — | — | 1.011 | 54.0 | 1.359 |
+| บ้านเดี่ยว | 2,656 | — | — | — | 0.993 | 26.3 | 1.123 |
 
 ### Price range coverage on the test fold
 
@@ -123,11 +123,11 @@ test listings.
 
 | segment | map click n | map click coverage | dropdown n | dropdown coverage |
 |---|---|---|---|---|
-| คอนโด | 10,158 | 80.0% | 13,039 | 79.5% |
-| ทาวน์เฮ้าส์ | 1,385 | 80.9% | 1,821 | 78.0% |
-| ที่ดิน | 469 | 77.6% | 469 | 80.4% |
-| บ้านเดี่ยว | 1,916 | 80.7% | 2,479 | 80.1% |
-| all | 13,928 | 79.5% | 17,808 | 79.4% |
+| คอนโด | 11,267 | 80.1% | 14,699 | 80.7% |
+| ทาวน์เฮ้าส์ | 1,704 | 79.3% | 3,184 | 80.2% |
+| ที่ดิน | 444 | 79.5% | 444 | 79.1% |
+| บ้านเดี่ยว | 2,656 | 80.9% | 4,599 | 79.9% |
+| all | 16,071 | 80.9% | 22,926 | 80.3% |
 
 Nominal coverage is 80%.
 
@@ -136,47 +136,127 @@ Nominal coverage is 80%.
 Both are cross-validation runs (`cv.py`, written to `models/cv_metrics.json`).
 Spatial CV is GroupKFold by sub-district with 5 folds, scores pooled across the
 folds, and asks how the model does at a sub-district it has never seen in
-training. The temporal holdout trains on listings posted before 2026-08-05 and
-scores listings posted on or after that date (hipflat excluded, since its
-listings carry no posting date) and asks how it does on listings posted after
-training.
+training. The temporal holdout trains on listings posted before 2026-07-10
+(the cutoff was 2026-08-05 in the previous run, an earlier data snapshot) and scores listings posted on or
+after that date (hipflat excluded, since its listings carry no posting date) and
+asks how it does on listings posted after training.
 
-CV rows are map-click rows only: listings without a pin are dropped (93,676 scored of
-a 108,078-row pool; temporal holdout 24,221). Each CV model also trains on fewer rows
-than the served model (about 80% of the pool per spatial fold, 86,462 rows; 55,644 rows
-for temporal), so the CV figures are slightly pessimistic.
+CV rows are map-click rows only: listings without a pin are dropped (147,287 scored;
+temporal holdout 29,300). Each spatial fold trains on 116,196 to 119,547 rows, and
+the temporal model on 96,157, fewer than the served model (168,093 fit + validation
+rows), so the CV figures are slightly pessimistic.
 
 | test | rows | MdAPE | within ±20% | R² | median ratio | COD | PRD | coverage |
 |---|---|---|---|---|---|---|---|---|
-| spatial CV, pooled | 93,676 | 21.4% | 47.4% | 0.623 | 0.896 | 34.1 | 1.275 | 56.6% |
-| spatial, คอนโด | 63,573 | 18.4% | 53.4% | — | — | — | — | 52.7% |
-| spatial, ทาวน์เฮ้าส์ | 11,961 | 22.4% | 45.4% | — | — | — | — | 71.1% |
-| spatial, ที่ดิน | 4,819 | 51.2% | 21.4% | — | — | — | — | 64.5% |
-| spatial, บ้านเดี่ยว | 13,323 | 34.1% | 30.2% | — | — | — | — | 59.1% |
-| temporal holdout | 24,221 | 14.3% | 63.8% | 0.832 | 0.996 | 21.6 | 1.100 | 73.5% |
-| temporal, คอนโด | 16,588 | 12.1% | 71.4% | — | — | — | — | 71.3% |
-| temporal, ทาวน์เฮ้าส์ | 2,787 | 19.6% | 50.8% | — | — | — | — | 77.4% |
-| temporal, ที่ดิน | 642 | 37.1% | 29.8% | — | — | — | — | 76.3% |
-| temporal, บ้านเดี่ยว | 4,204 | 21.1% | 47.7% | — | — | — | — | 79.0% |
+| spatial CV, pooled | 147,287 | 18.4% | 53.3% | 0.675 | 0.956 | 30.7 | 1.172 | 60.3% |
+| spatial, คอนโด | 105,367 | 16.3% | 58.4% | — | — | — | — | 56.5% |
+| spatial, ทาวน์เฮ้าส์ | 15,952 | 21.7% | 46.7% | — | — | — | — | 69.3% |
+| spatial, ที่ดิน | 6,788 | 60.2% | 19.4% | — | — | — | — | 66.1% |
+| spatial, บ้านเดี่ยว | 19,180 | 23.9% | 43.1% | — | — | — | — | 71.2% |
+| temporal holdout | 29,300 | 14.5% | 63.1% | 0.774 | 0.991 | 21.4 | 1.158 | 70.7% |
+| temporal, คอนโด | 20,714 | 12.1% | 71.6% | — | — | — | — | 70.7% |
+| temporal, ทาวน์เฮ้าส์ | 3,189 | 19.8% | 50.2% | — | — | — | — | 73.5% |
+| temporal, ที่ดิน | 721 | 33.4% | 31.9% | — | — | — | — | 83.4% |
+| temporal, บ้านเดี่ยว | 4,676 | 26.5% | 39.4% | — | — | — | — | 67.0% |
 
 Spatial is much worse than the random test fold, likely because same-project and nearby
 comparables, the strongest features, are missing for an unseen sub-district (no ablation was run to confirm this). The
-served range under-covers there (56.6% against 80%), likely because it was calibrated on
+served range under-covers there (60.3% against 80%), likely because it was calibrated on
 known locations. On listings posted after training, coverage is also below 80%
-(73.5%).
+(70.7%).
 
 ### IAAO reference ranges
 
 The IAAO reference ranges for residential assessment are a median ratio of 0.90
 to 1.10, a COD of 15 or less and a PRD of 0.98 to 1.03. On the map-click test
-fold every segment's median ratio is inside 0.90 to 1.10, but no segment's PRD
-is inside 0.98 to 1.03 (condos come closest at 1.041), and only condos meet the
-COD range (14.0); townhouses (24.0), detached houses (29.5) and land (76.4) do
-not. The spatial pooled median ratio (0.896) is just below 0.90, and the temporal
-holdout's COD (21.6) and PRD (1.100) are outside their ranges.
+fold every segment's median ratio is inside 0.90 to 1.10 (0.993 to 1.011), but no
+segment's PRD is inside 0.98 to 1.03 (condos come closest at 1.041), and only
+condos meet the COD range (13.7); townhouses (21.3), detached houses (26.3), land
+(54.0) and the all-type figure (17.7) do not. The spatial pooled median ratio
+(0.956) is now inside its range, while the temporal holdout's COD (21.4) and PRD
+(1.158) are outside theirs.
 
 Asking prices are noisier than appraisals: the same unit is listed at very
 different prices by different agents, which likely limits how well any model can do.
+
+## features_v2 (2026-11)
+
+Four comparable features were added to `prepare_data.py`, validated, and are now
+served. The retrain ran main's full sequence; the numbers in this README are from
+that run.
+
+### What was added
+
+- `knn_sz_ppsqm` / `knn_sz_dist_m`: the 15 nearest same-type listings within ×0.7–×1.43 of the size, taken from a pool of 100.
+- `knn_iqr`: the price spread among the 15 nearest.
+- `proj_area_ratio`: log size versus the project's median size.
+
+### How it was decided
+
+Decided on validation only, with `evaluate.py`; the test fold was not opened for
+this step. Acceptance rule: the mean MdAPE over the three views must fall, the
+mean R² must rise, and no view's MdAPE may worsen by more than 0.2 points.
+
+| config | mean R² | mean MdAPE | click R²/MdAPE | dropdown | listing |
+|---|---|---|---|---|---|
+| baseline | 0.8342 | 16.33% | 0.8926 / 12.25% | 0.7595 / 22.81% | 0.8503 / 13.93% |
+| features_v2 | 0.8368 | 16.20% | 0.8963 / 12.03% | 0.7595 / 22.84% | 0.8545 / 13.72% |
+
+Decision: accepted.
+
+### Test, opened once (baseline → features_v2)
+
+The test fold was opened once, for both models under the same protocol. The
+baseline is commit `e18fdae` (BASE_FEATURES only), trained on the same local data
+with the same code and split. The two columns differ only in the features.
+
+| view | R² | MdAPE |
+|---|---|---|
+| click | 0.8731 → 0.8728 | 11.66% → 11.46% |
+| dropdown | 0.7516 → 0.7507 | 22.38% → 22.43% |
+| listing | 0.8354 → 0.8357 | 13.43% → 13.28% |
+
+### Cross-validation (baseline → features_v2, pooled)
+
+| CV | R² | MdAPE |
+|---|---|---|
+| spatial | 0.6512 → 0.6751 | 18.97% → 18.41% |
+| temporal | 0.7708 → 0.7736 | 14.58% → 14.50% |
+
+MdAPE per property type (temporal | spatial, baseline → features_v2):
+
+| type | temporal | spatial |
+|---|---|---|
+| คอนโด | 12.17% → 12.11% | 16.70% → 16.32% |
+| ทาวน์เฮ้าส์ | 20.32% → 19.77% | 23.84% → 21.71% |
+| ที่ดิน | 34.67% → 33.40% | 66.15% → 60.24% |
+| บ้านเดี่ยว | 26.95% → 26.50% | 25.06% → 23.88% |
+
+### An honest summary
+
+Test MdAPE improved on the click and listing views. Dropdown moved by +0.05
+points, which is within noise. R² was flat on all three views.
+
+Cross-validation improved on every pooled metric and for every property type, in
+both spatial and temporal CV. The largest gains were in spatial: land,
+townhouses and houses.
+
+The gains are modest.
+
+### Data snapshot
+
+The numbers earlier in this README, and the metrics previously committed on main
+(`train_logs/*.main-cbcc58a.json`), came from a smaller listings snapshot (fit
+99,086 / test 13,928). Those are not comparable with the current run. Every
+number in this README is now from the current snapshot (fit 160,020 / test
+16,071), except passages marked "earlier data snapshot", which are kept as history.
+
+### How to roll back
+
+Restore `models/ensemble.joblib`, `models/metrics.json` and
+`models/cv_metrics.json` from commit `cbcc58a`, then set
+`prepare_data.FEATURES = BASE_FEATURES`. The comparison baseline for this section
+is commit `e18fdae`, trained on the current data.
 
 ## Three-way decision (WQS-lite)
 
@@ -209,7 +289,7 @@ targets are: the accept group holds within ±20% of the actual price at least
 of the segment's rows. A null `alpha` means that nothing is accepted.
 
 Thresholds are fitted once per app view, on all calibration rows of that view,
-not per property type. In an earlier run with per-type thresholds (not kept in
+not per property type. In an earlier run (earlier data snapshot) with per-type thresholds (not kept in
 `metrics.json`), about 99% of condos were accepted and about 98% of land
 rejected: each type's thresholds just re-labelled the type average, so per-type
 fitting did not screen within a type.
@@ -221,8 +301,8 @@ separately measured.
 
 | view | alpha (accept ≥) | beta (reject <) | calibration n | source |
 |---|---|---|---|---|
-| map click (`calibration`) | 0.940 | 0.902 | 6,722 | `decision.calibration.__default__` |
-| sub-district dropdown (`calibration_dropdown`) | none | 0.994 | 8,748 | `decision.calibration_dropdown.__default__` |
+| map click (`calibration`) | 0.941 | 0.913 | 8,003 | `decision.calibration.__default__` |
+| sub-district dropdown (`calibration_dropdown`) | none | 0.994 | 11,410 | `decision.calibration_dropdown.__default__` |
 
 Dropdown: no group reaches 80% within ±20% on the calibration fold, so alpha is
 null and the dropdown never accepts; almost every listing is rejected. This is
@@ -238,40 +318,40 @@ share of that segment's test rows.
 
 | segment | label | n | share % | MdAPE % | within ±20% % |
 |---|---|---|---|---|---|
-| all (`__default__`) | accept | 8,586 | 61.6 | 9.6 | 79.9 |
-| all (`__default__`) | defer | 2,496 | 17.9 | 11.8 | 72.0 |
-| all (`__default__`) | reject | 2,846 | 20.4 | 20.9 | 48.1 |
-| คอนโด | accept | 7,585 | 74.7 | 9.1 | 82.6 |
-| คอนโด | defer | 1,692 | 16.7 | 10.5 | 78.1 |
-| คอนโด | reject | 881 | 8.7 | 14.5 | 63.1 |
-| ทาวน์เฮ้าส์ | accept | 455 | 32.9 | 16.5 | 59.3 |
-| ทาวน์เฮ้าส์ | defer | 329 | 23.8 | 16.3 | 60.2 |
-| ทาวน์เฮ้าส์ | reject | 601 | 43.4 | 20.4 | 49.3 |
-| ที่ดิน | accept | 12 | 2.6 | 3.0 | 83.3 |
-| ที่ดิน | defer | 7 | 1.5 | 30.7 | 42.9 |
-| ที่ดิน | reject | 450 | 95.9 | 34.3 | 31.6 |
-| บ้านเดี่ยว | accept | 534 | 27.9 | 16.0 | 59.6 |
-| บ้านเดี่ยว | defer | 468 | 24.4 | 15.7 | 58.8 |
-| บ้านเดี่ยว | reject | 914 | 47.7 | 25.4 | 41.1 |
+| all (`__default__`) | accept | 10,131 | 63.0 | 9.5 | 80.2 |
+| all (`__default__`) | defer | 2,550 | 15.9 | 11.9 | 72.5 |
+| all (`__default__`) | reject | 3,390 | 21.1 | 19.2 | 51.8 |
+| คอนโด | accept | 8,529 | 75.7 | 8.8 | 83.6 |
+| คอนโด | defer | 1,599 | 14.2 | 10.6 | 79.9 |
+| คอนโด | reject | 1,139 | 10.1 | 14.7 | 64.1 |
+| ทาวน์เฮ้าส์ | accept | 638 | 37.4 | 15.0 | 62.1 |
+| ทาวน์เฮ้าส์ | defer | 366 | 21.5 | 14.9 | 63.4 |
+| ทาวน์เฮ้าส์ | reject | 700 | 41.1 | 17.8 | 55.1 |
+| ที่ดิน | accept | 13 | 2.9 | 4.1 | 76.9 |
+| ที่ดิน | defer | 12 | 2.7 | 26.6 | 33.3 |
+| ที่ดิน | reject | 419 | 94.4 | 36.0 | 28.6 |
+| บ้านเดี่ยว | accept | 951 | 35.8 | 14.9 | 62.6 |
+| บ้านเดี่ยว | defer | 573 | 21.6 | 15.5 | 58.6 |
+| บ้านเดี่ยว | reject | 1,132 | 42.6 | 22.5 | 45.8 |
 
 The per-type rows use the one pair above, so they show how the shared
-thresholds behave inside each type. The land accept group (12 rows) is too
+thresholds behave inside each type. The land accept group (13 rows) is too
 small to read.
 
 **Sub-district dropdown**
 
 | segment | label | n | share % | MdAPE % | within ±20% % |
 |---|---|---|---|---|---|
-| all (`__default__`) | defer | 160 | 0.9 | 19.2 | 50.6 |
-| all (`__default__`) | reject | 17,648 | 99.1 | 21.9 | 46.2 |
+| all (`__default__`) | defer | 219 | 1.0 | 20.6 | 48.4 |
+| all (`__default__`) | reject | 22,707 | 99.0 | 22.4 | 45.7 |
 
-There is no accept row because alpha is null. The dropdown's one-row defer group
-in detached houses is too small to read.
+There is no accept row because alpha is null. The dropdown's defer group (219
+rows, 19 of them in detached houses) is too small to read.
 
-On the map-click test fold the accept group is the most accurate (79.9% within
-±20%, against 48.1% for reject), which suggests the score separates the listings
+On the map-click test fold the accept group is the most accurate (80.2% within
+±20%, against 51.8% for reject), which suggests the score separates the listings
 the model prices well from those it prices poorly. The accept group sits just
-under the 80% target: this is consistent with the threshold being selected on
+above the 80% target: this is consistent with the threshold being selected on
 the calibration fold (the lowest cut reaching 80% there) plus sampling variation
 on one test fold.
 
@@ -283,27 +363,27 @@ look more reliable than an unseen one.
 ### Pin decisions
 
 `ml/score_listings.py` scores every pin in `public/listings.json` through the
-API in-process and writes `public/decisions.json`. The last run printed accept
-533, defer 365, reject 1,005 and skipped 207 (pins the API could not score).
+API in-process and writes `public/decisions.json`. It currently holds 1,903 decisions:
+accept 564, defer 306, reject 1,033.
 Re-run it after retraining or refreshing the listings.
 
 ## Explaining each estimate (SHAP)
 
 `ml/shap_report.py` explains the served blend on the test fold's click view
-(13,928 rows, the app's map-click input) and writes `models/shap_metrics.json`
+(16,071 rows, the app's map-click input) and writes `models/shap_metrics.json`
 and `metrics.json["shap"]`.
 
 **Method.** Each of the three models (CatBoost, LightGBM, XGBoost) gives its
 native SHAP values, in log price-per-sqm (the model target), so
 base + Σφ reproduces each model's prediction exactly. The served ensemble
-blends them with the bundle weights 0.8 / 0.1 / 0.1 in log price-per-sqm.
-The 43 features fall into six groups:
+blends them with the bundle weights 0.55 / 0.15 / 0.30 in log price-per-sqm.
+The 47 features fall into six groups:
 
 | group | features |
 |---|---|
-| location | province, district, sub_district, province_ppsqm, district_ppsqm, dt_ppsqm, dt_n, dt_iqr, sd_ppsqm, sd_n, latitude, longitude, transit_m, geo1_ppsqm, geo1_n, geo2_ppsqm, geo2_n, knn_ppsqm, knn_dist_m |
+| location | province, district, sub_district, province_ppsqm, district_ppsqm, dt_ppsqm, dt_n, dt_iqr, sd_ppsqm, sd_n, latitude, longitude, transit_m, geo1_ppsqm, geo1_n, geo2_ppsqm, geo2_n, knn_ppsqm, knn_sz_ppsqm, knn_sz_dist_m, knn_iqr, knn_dist_m |
 | comparables | band_ppsqm, band_n, comp_ppsqm, comp_n, comp_age, comp_gap, comp2_ppsqm, comp2_n, nn_ppsqm, nn_dist |
-| size | area_sqm, log_area, area_per_unit, n_units |
+| size | area_sqm, log_area, area_per_unit, n_units, proj_area_ratio |
 | unit | bedrooms, bathrooms, building_age |
 | type_project | collateral_type, type_ppsqm, prov_type_ppsqm, estate, proj_ppsqm, proj_n |
 | time | year |
@@ -314,24 +394,24 @@ group's contribution to the model's estimate, as a percentage.
 
 `pct_equiv` is a per-group typical magnitude, **not a share of the price**. Each
 group is measured on its own, so values are not capped at 100% and do not sum to
-anything meaningful. Land's 115.4% and 156.4% are above 100 for that reason. The
-`__default__` row sums to 95.8 (15.4 + 11.5 + 6.6 + 1.3 + 60.2 + 0.8), which is
+anything meaningful. Land's location (105.2%) and type_project (158.0%) are above 100 for that reason.
+The `__default__` row sums to 91.0 (15.2 + 11.8 + 6.9 + 1.0 + 54.5 + 1.6), which is
 close to 100 only by coincidence.
 
 **Importance per segment.** Mean |φ_g| (log units, 3 dp) and pct_equiv (1 dp), on the
-test fold. Segments are `__default__` (all 13,928 rows) plus each property type
+test fold. Segments are `__default__` (all 16,071 rows) plus each property type
 with at least 200 rows.
 
 | segment | n | location | comparables | size | unit | type_project | time |
 |---|---|---|---|---|---|---|---|
-| __default__ | 13,928 | 0.143 (15.4%) | 0.109 (11.5%) | 0.064 (6.6%) | 0.013 (1.3%) | 0.471 (60.2%) | 0.008 (0.8%) |
-| คอนโด | 10,158 | 0.115 (12.1%) | 0.087 (9.1%) | 0.031 (3.2%) | 0.013 (1.3%) | 0.446 (56.2%) | 0.007 (0.7%) |
-| ทาวน์เฮ้าส์ | 1,385 | 0.204 (22.6%) | 0.165 (17.9%) | 0.120 (12.7%) | 0.014 (1.4%) | 0.607 (83.5%) | 0.010 (1.0%) |
-| ที่ดิน | 469 | 0.767 (115.4%) | 0.382 (46.5%) | 0.357 (43.0%) | 0.014 (1.4%) | 0.941 (156.4%) | 0.014 (1.4%) |
-| บ้านเดี่ยว | 1,916 | 0.099 (10.4%) | 0.118 (12.6%) | 0.122 (13.0%) | 0.013 (1.3%) | 0.391 (47.9%) | 0.011 (1.1%) |
+| __default__ | 16,071 | 0.142 (15.2%) | 0.112 (11.8%) | 0.067 (6.9%) | 0.010 (1.0%) | 0.435 (54.5%) | 0.016 (1.6%) |
+| คอนโด | 11,267 | 0.121 (12.9%) | 0.077 (8.1%) | 0.044 (4.5%) | 0.008 (0.9%) | 0.394 (48.3%) | 0.016 (1.6%) |
+| ทาวน์เฮ้าส์ | 1,704 | 0.182 (19.9%) | 0.218 (24.3%) | 0.096 (10.1%) | 0.015 (1.5%) | 0.634 (88.5%) | 0.007 (0.7%) |
+| ที่ดิน | 444 | 0.719 (105.2%) | 0.457 (57.9%) | 0.293 (34.0%) | 0.026 (2.6%) | 0.948 (158.0%) | 0.016 (1.6%) |
+| บ้านเดี่ยว | 2,656 | 0.107 (11.3%) | 0.132 (14.2%) | 0.108 (11.4%) | 0.010 (1.0%) | 0.394 (48.4%) | 0.022 (2.2%) |
 
-The n column is the test-fold row count per segment (`metrics.json` `test_coverage`,
-same click view and the same 200-row rule).
+The n column is the test-fold row count per segment (the click view, with the
+200-row minimum used by `shap_report.py`).
 
 Type_project dominates everywhere. Land (ที่ดิน) has the largest effects of
 any segment, which may reflect its thin comparables and its sensitivity to
@@ -360,12 +440,12 @@ one rank change at most.
 | location | 2 | 1.000 | 2 | 2 |
 | comparables | 3 | 1.000 | 3 | 3 |
 | size | 4 | 1.000 | 4 | 4 |
-| unit | 5 | 1.000 | 5 | 5 |
-| time | 6 | 1.000 | 6 | 6 |
+| time | 5 | 1.000 | 5 | 5 |
+| unit | 6 | 1.000 | 6 | 6 |
 
 **What the bootstrap does and does not show.** It resamples the test rows with
 the three models held fixed, so it measures only the sampling noise of the mean
-|φ_g| over about 13.9k rows. It says nothing about variance from refitting (other
+|φ_g| over about 16.1k rows. It says nothing about variance from refitting (other
 training data, seeds, CV folds). The 1.000 retention values are therefore weak
 evidence of stability. The three models were also trained on the same data with
 correlated learners, so their agreement (ρ 0.943 to 1.000) is not independent
@@ -477,8 +557,299 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 .venv/bin/python cv.py                # ~45 min, spatial + temporal CV
 .venv/bin/python build_location_map.py
 .venv/bin/python projects.py          # village/condo index and grades
+.venv/bin/python evaluate.py <config> [--quick] [--against <config>]   # validation-only experiment, logs to models/experiments.jsonl
 .venv/bin/python -m pytest test_pipeline.py test_evaluation.py -q
 ```
+
+## Floor-plan OCR
+
+The plan reader can also read the plan's printed text with OCR and give the
+readings to the vision AI as hints. The OCR pass is optional.
+
+**Status: on by default since 2026-12-01.** OCR hints run unless the API starts with
+`PLAN_OCR_HINTS=0`. Any other value, or unset, leaves OCR on. If the OCR model is missing,
+reads use the AI only. The 2026-12 live test on 4 real plans is in
+[Full-resolution OCR and floor-plan crop (2026-12)](#full-resolution-ocr-and-floor-plan-crop-2026-12).
+Earlier results (2026-11-30 and the dimension-line work) are kept below as history.
+
+`PLAN_OCR_BUDGET_S` sets how many seconds OCR gets before the read goes on without hints (default `6`). A value that is not a positive number is ignored with a warning. The Pi sets it to `25`, since its CPU needs about 10-15 s per plan.
+
+### Full-resolution OCR and floor-plan crop (2026-12)
+
+**Pipeline**
+1. The browser uploads the plan at 3,200 px.
+2. The vision AI gets a 1,600 px copy of the upload.
+3. OCR reads the full-resolution upload (max_side 3600, about 2 s per page).
+4. The dimension chains and labels from OCR go into the prompt as hints (`plan_dims.py`).
+5. A page with two drawings, such as a floor plan beside a roof plan, is cropped to the floor-plan drawing before the AI read.
+
+**Live test** (4 DPT plans, 2 runs × 2 modes = 16 tokenme calls, on 2026-12-01). The truth
+is room sizes read by hand from the drawings, accurate to about ±5%. Rooms are split into
+indoor and outdoor (carport, porch, laundry). Uploads were 3,200 px. The AI got a 1,600 px
+copy, and OCR read the full image.
+
+| plan | total err % ai → ai+dims | indoor err % | median room err % |
+|---|---|---|---|
+| บ้านห่วงใยไทยประชาสุขใจ 1 | 7.6 → 3.6 | 21.1 → 34.0 | 34.1 → 30.4 |
+| บ้านห่วงใยไทยประชาสุขใจ 2 | 14.1 → 3.8 | 65.7 → 17.3 | 51.0 → 25.0 |
+| บ้านครอบครัวไทยร่วมสมัย (2 นอน; floor+roof page, cropped) | 48.4 → 13.7 | 93.0 → 16.5 | 42.1 → 35.0 |
+| บ้านครอบครัวไทยร่วมสมัย 4 ชั้น 1 | 23.8 → 25.6 | 5.0 → 4.5 | 43.8 → 8.7 |
+| **all** | **23.5 → 11.7** | **46.2 → 18.1** | **42.0 → 26.1** |
+
+Run-to-run spread of total error: AI 1.4 points, AI+dims 2.8 points.
+
+**Reading**
+- The agreed rule was: total and room-size errors fall, and no plan gets much worse. In aggregate it passed. Total and room errors fell overall.
+- Plan 4's total error rose by 1.8 points (23.8 → 25.6).
+- Plan 1's indoor error rose from 21.1 to 34.0 while its total and room errors fell.
+
+**Caveats**
+- Only 4 plans were tested, with 2 runs each.
+- The indoor metric classifies rooms by keyword and is rough.
+- The AI-only baseline moved a lot compared with the previous run (for example, plan 3 went from 8.1 to 48.4), because the image pipeline changed. Run-to-run variance in the AI is therefore real.
+- The truth is hand-read, accurate to about ±5%.
+
+**Cache.** The default path's cache key is now `:ocr` (it was `:no-ocr`). Old `:no-ocr` entries were made with OCR off, which is what `PLAN_OCR_HINTS=0` gives now, so they stay correct and are never served for default reads. `CACHE_VERSION` is now 7: the earlier default-on code also cached reads whose OCR fell back (model missing, timed out, busy, error) under `:ocr`. The bump drops those.
+
+A read is cached only if OCR did its job, or OCR is off. With OCR on, a read whose `sources.ocr` is not `ok` is returned to the caller but not stored, so it is retried on the next submit. This keeps a fresh machine, where the model may still be downloading, from pinning AI-only reads.
+
+**Images sent to the model.** Even with `PLAN_OCR_HINTS=0`, the AI image is now the server's 1,600 px copy of the 3,200 px upload, not the browser's own 1,600 px JPEG. The two have the same content, and the prompt is byte-identical. The browser's copy is no longer sent. Input that does not decode, or is over 40 megapixels, is refused as `bad_image` and is never forwarded.
+
+**Crop quality.** A floor-plan crop whose long edge is at most 1,600 px is sent at JPEG quality 95 and is not re-encoded. A larger crop is downscaled and re-encoded at quality 85, like any upload.
+
+### Setup
+
+OpenThai 2.1 OCR Text (iApp, `iapp/OpenThai2.1-OCR-Text-20261118`, revision
+v2.1.4, Apache-2.0, about 6.6 MB), run with ONNX Runtime on CPU.
+
+Install the OCR dependencies (onnxruntime, opencv, and the rest of the ml requirements) from the repo root:
+
+```bash
+pip install -r ml/requirements.txt
+```
+
+Auto-fetch is on by default. `npm run dev` downloads the model once when the ml venv exists
+and the model is missing, and `deploy/start-public.cmd` does the same before it starts the
+API. It lands in `ml/models/ocr/` (gitignored). If the download fails (offline, for
+example), the app still starts and the reader works exactly as before (AI only). To
+fetch it by hand, run `python fetch_ocr.py` from `ml/`.
+
+To turn off the download and OCR, set `PLAN_OCR_HINTS=0`. To turn off only the automatic
+download and keep OCR on, set `PLAN_OCR_AUTOFETCH=0`. The auto-fetch reads only the real
+process environment, not `ml/.env` or the repo-root `.env`. So if `PLAN_OCR_HINTS=0` is set
+only in `.env`, the API turns OCR off but the model is still downloaded (harmless).
+
+When the API starts it logs exactly one line saying whether OCR is on:
+
+```
+INFO plan OCR disabled (PLAN_OCR_HINTS=0)
+INFO plan OCR ready (OpenThai 2.1, <dir>)
+WARNING plan OCR unavailable: model missing; floor-plan reads use the AI only. Run: python fetch_ocr.py
+```
+
+The reason is either `model missing` or `onnxruntime not installed`.
+
+### What it does
+
+| step | what happens |
+|---|---|
+| read | the plan's text is read twice, at 0° and 90°, so vertical labels are caught |
+| hints | the readings go into the vision-AI prompt: high-confidence floor sizes, other `W x L` dims and Thai labels, each with its confidence, capped at 2,000 characters |
+| candidates | a `W x L` read at confidence ≥ 0.90 with sides of 3–60 m is a candidate floor size. A candidate that matches a printed room's `W x L` within 2% (either orientation) is a room label and is dropped. Candidates within 2% of each other (dims and area) count once |
+| floor size | for each AI floor size, the candidates whose area is within [0.8, 1.25] of the AI floor area and at least 0.95 × that floor's AI room total qualify. Each candidate is used at most once, closest area first. The rooms on an overridden floor are rescaled to the OCR area |
+| ambiguous | if two or more candidates qualify for one floor, that floor is not overridden |
+| no AI floor size | one-floor houses only, and only the largest dimension read. It must be within 0.4–2.5× the AI room total and not below it (upscale only). Multi-floor houses are never overridden without AI floor sizes |
+| floors without a floor field | if the house has more than one floor and any AI room has no floor, no override is made |
+
+The response gains `sources` = {floor_sizes: ocr|ai, ocr_lines, ocr:
+ok|disabled|unavailable|error|timeout|busy, floor_override}. `disabled` means
+`PLAN_OCR_HINTS` is `0`: no OCR ran, no hints were sent and no override was made. `floor_override` lists each
+applied override as `{floor, ai_area, ocr_area, basis}`, where basis is
+`floor_size` (the AI gave a floor size) or `rooms` (ai_area is the AI room total).
+Ambiguous floors appear as `{floor, skipped: "ambiguous"}`, and a skipped house
+as `{skipped: "rooms_without_floor"}`. It is `[]` when nothing happened. The
+cache version is 7, and the OCR flag is part of the cache key, so OCR-on and
+OCR-off reads of the same image never share an entry. Reads cached under older
+versions are dropped. OCR
+text is sent only inside the existing tokenme request.
+
+Floor-size overrides are rare by design. In the controller's check on a 2-floor
+plan where the AI was 10% small, nothing was overridden: floor 1's overall
+dimension was not read, and floor 2 was ambiguous with a floor-1 room dimension.
+The main contribution of OCR is therefore the text hints in the prompt, and their
+value is not yet measured.
+
+### Read rates on synthetic plans (superseded)
+
+Measured with `make_test_plans.py` and `eval_plan_ocr.py --n 40` (320 images), after
+room labels were fitted inside their rooms (smaller font down to 10 px, or a second
+layout). The collision column counts labels that still spill out of their room or
+overlap another label; it is 0 everywhere now.
+Degraded = JPEG q60 + noise + 0.6× downscale. Layout variants: horizontal and
+vertical room dimensions, 14 and 22 px fonts.
+
+| variant | floor dim | floor dim ≥0.90 | room dim | name strict (all) | name strict (mark-free) | name tolerant | label collisions | s/img |
+|---|---|---|---|---|---|---|---|---|
+| horizontal, 14px, clean | 100.0 | 96.7 | 99.5 | 67.3 | 94.1 | 99.0 | 0 | 1.90 |
+| horizontal, 14px, degraded | 100.0 | 71.7 | 93.0 | 59.8 | 79.2 | 86.4 | 0 | 1.77 |
+| horizontal, 22px, clean | 100.0 | 88.3 | 94.5 | 69.3 | 99.0 | 97.5 | 0 | 0.90 |
+| horizontal, 22px, degraded | 100.0 | 96.7 | 98.0 | 68.3 | 98.0 | 96.5 | 0 | 1.83 |
+| vertical, 14px, clean | 100.0 | 95.0 | 97.5 | 67.8 | 94.1 | 97.5 | 0 | 1.57 |
+| vertical, 14px, degraded | 98.3 | 66.7 | 93.0 | 54.3 | 74.3 | 77.9 | 0 | 1.49 |
+| vertical, 22px, clean | 100.0 | 95.0 | 95.0 | 68.3 | 98.0 | 95.5 | 0 | 0.89 |
+| vertical, 22px, degraded | 100.0 | 91.7 | 98.0 | 67.3 | 98.0 | 94.5 | 0 | 1.61 |
+
+The table is for the default `preproc="upscale"`: a 2x re-read when the first
+pass finds no text or its median line box is under 22 px. Before this, the
+default read the raw image (`preproc="none"`, baseline in the same run). Denoise
+and denoise+upscale were tried and rejected: each lost more than 2 points on
+some variant's hi-conf floor dim. With `--upload-sim` (the frontend's 1600 px,
+JPEG q85 transform; measured before the label fitting, n=20), the upscale gains
+on degraded 14 px plans are smaller
+(horizontal hi-conf 46.7%, mark-free 78.8%; vertical degraded floor dim 96.7%).
+
+- Synthetic plans are drawn with Pillow's BASIC layout, because this machine's
+  Pillow has no raqm. BASIC drops stacked Thai marks (a tone mark or sara am on the
+  same consonant), so ที่จอดรถ is drawn as ทีจอดรถ. The plans are wrong, not the OCR.
+  An earlier reading that the OCR drops tone and vowel marks was mostly this artefact.
+- "name strict (mark-free)" counts only names that BASIC draws correctly (no
+  tone mark or sara am), so it is the trustworthy OCR fidelity figure. The room
+  names are now บันได, โถง, ครัว, ระเบียง and others that BASIC draws; the
+  generator flags each label with `marks_ok`. Installing raqm makes every name
+  count.
+- Room-dim rates are no longer pulled down by layout collisions. Before the label
+  fitting, the vertical 22 px variant had 35 colliding labels at n=20 (26 of 40 plans
+  at seeds 0-39) and a clean room-dim read of 67.3%; now it is 0 and 95.0%.
+
+### Live comparison (superseded)
+
+`eval_plan_ocr.py --live 2`: 2 synthetic plans, 4 tokenme calls, run on
+2026-11-29. AI-only and AI+OCR were both exact (0.00% area error, all rooms
+found and matched). AI+OCR took its floor sizes from OCR.
+
+This test cannot show an OCR benefit. The synthetic plans print every room's
+`W x L`, so the vision AI already reads them perfectly. The benefit is
+unproven. It is expected on plans where the AI misjudges sizes (the reason for
+the existing scale-up), but that is untested. Real plans have not been tested.
+
+### Live check on plans without per-room dims (superseded)
+
+`eval_plan_ocr.py --live-hard 5`, run on 2026-11-29: 10 real tokenme calls, about
+$0.20. The plans are synthetic, with room names and the floor's overall dims but
+no room `W x L`. Seeds 2000–2004, with 1 floor for even seeds and 2 for odd;
+font 18.
+
+| plan | floors | area err % ai → ai+ocr | median matched-room err % ai → ai+ocr |
+|---|---|---|---|
+| 2000 | 1 | 10.89 → 10.06 | 6.54 → 6.32 |
+| 2001 | 2 | 1.74 → 0.07 | 12.11 → 2.10 |
+| 2002 | 1 | 0.00 → 0.00 | 6.52 → 1.69 |
+| 2003 | 2 | 1.03 → 2.51 | 18.39 → 22.20 |
+| 2004 | 1 | 0.00 → 0.00 | 8.71 → 8.71 |
+
+- Mean area error: 2.73% → 2.53%.
+- Median matched-room error across 25 rooms: 12.11% → 6.43%.
+- Rooms found: all of them in both modes.
+
+Room sizes improved on 3 plans, stayed the same on 1 and got worse on 1. Every
+floor-size override was a no-op (OCR area equal to AI area), because the AI already
+read the printed overall dims correctly, so the likely source of any gain is the OCR
+text hints in the prompt. The sample is small (5 plans, 25 rooms), and the AI's own
+run-to-run variance was not measured, so part of the difference may be noise.
+
+### Real plans (superseded)
+
+Superseded by the 2026-12 full-resolution test above. Its findings are kept as history.
+
+Tested on 2026-11-30 with 4 real house plans from the Department of Public Works and
+Town and Country Planning (แบบบ้านเพื่อประชาชน). Ground-floor page of each, uploaded the
+way the browser does (1600 px JPEG). That was 8 live calls, and each plan was run once.
+
+| plan | stated | AI only | AI + OCR |
+|---|---|---|---|
+| บ้านห่วงใยไทยประชาสุขใจ 1 | 80 m² | 98.0 m² (+22.5%) | 143.5 m² (+79.4%) |
+| บ้านห่วงใยไทยประชาสุขใจ 2 | 90 m² | 109.2 m² (+21.3%) | 108.9 m² (+21.0%) |
+| บ้านครอบครัวไทยร่วมสมัย (2 นอน 1 น้ำ) | — | 126.3 m² | 126.4 m² |
+| บ้านครอบครัวไทยร่วมสมัย 4, ground floor | — | 61.2 m² | 62.4 m² |
+
+- Real drawings give sizes as chained single numbers on dimension lines (4.00, 1.50),
+  not as `W x L`. The OCR hints therefore held no dimensions, only Thai labels, and most
+  of those were title-block text (architect and office names).
+- No floor override fired on any plan.
+- On plan 1 the AI+OCR read came out very different from the AI-only read. The
+  scale-up in `clean()` then grew every room from 4.0 to 4.89 m.
+- On plan 1 the AI-only +22% is mostly the 20 m² carport. Indoor area was 70 m².
+- Each plan was run once. The AI's run-to-run variance was not measured, so some of
+  the difference may be noise.
+
+The gains on synthetic plans (room error 12.1% → 6.4%) did not carry over to real
+drawings. Before OCR is enabled again, these are needed:
+
+1. Read the dimension-line numbers (chained single values such as 4.00 and 1.50), not only `W x L`.
+2. Drop title-block text: anything outside the drawing frame.
+3. Test on more real plans, with repeated runs per plan to measure the AI's variance.
+
+The PDFs come from yotathai.com (DPT house plans). They are not committed to this
+repo because no licence is stated.
+
+`eval_plan_ocr.py` still runs OCR in its AI+OCR mode with the flag off, because it
+passes OCR in explicitly. Its `--live` and `--live-hard` modes therefore keep
+measuring OCR.
+
+### Dimension lines and title-block filter (2026-12) (superseded)
+
+Its live test is superseded by [Full-resolution OCR and floor-plan crop (2026-12)](#full-resolution-ocr-and-floor-plan-crop-2026-12). Its offline notes are still accurate.
+
+**What it does**
+- `plan_dims.py` reads the single numbers on dimension lines (`d.dd`) and groups them into chains per axis, splitting a chain at large gaps.
+- When the page holds two drawings, such as a floor plan beside a roof plan, it picks the drawing that contains the room labels.
+- It drops title-block and sheet-note text, keeping only text inside the drawing area.
+- It sends every chain to the AI, up to 4 per axis.
+- At the time it was behind `PLAN_OCR_HINTS=1` and off by default. It is now on by default (see above).
+
+**Offline reading quality** (OCR on the same 1600 px JPEG the browser uploads)
+- x axes mostly right: qry533 `1.50|4.00|4.00|1.50`, e72gbs `4.00|4.00|1.50|0.50`, yeds9c `4.00|3.00`, juad4t `5.00|3.50` + `2.30|2.70`.
+- y axes miss numbers. The OCR does not return some rotated numbers at 1600 px. For example, qry533's `1.10` and the two `4.00`. On a 3,573 px render of the same page, the two `4.00` are read, so a higher-resolution OCR input is a likely next step.
+- Title-block filter: 42–50 text lines dropped per page.
+
+**Live test** (4 DPT plans, 2 runs × 2 modes, 16 tokenme calls, about $0.32, on 2026-12-01). The truth is room sizes read by hand from each drawing's grid and dimension lines, accurate to about ±5%. Rooms are split into indoor and outdoor (carport, porch, laundry).
+
+Per-plan means:
+
+| plan | total err % ai → ai+dims | indoor err % | median room err % |
+|---|---|---|---|
+| บ้านห่วงใยไทยประชาสุขใจ 1 | 31.3 → 1.9 | 75.7 → 49.8 | 48.3 → 27.3 |
+| บ้านห่วงใยไทยประชาสุขใจ 2 | 14.4 → 19.1 | 65.3 → 29.3 | 46.0 → 47.8 |
+| บ้านครอบครัวไทยร่วมสมัย (2 นอน) | 8.1 → 16.1 | 10.6 → 16.8 | 22.9 → 42.7 |
+| บ้านครอบครัวไทยร่วมสมัย 4 ชั้น 1 | 33.5 → 25.9 | 16.0 → 2.6 | 36.4 → 0.0 |
+| **all** | **21.8 → 15.8** | **41.9 → 24.6** | **43.2 → 27.3** |
+
+Run-to-run spread of total error: AI-only 4.1 points, AI+dims 1.4.
+
+Reading:
+- Overall better on every summary metric.
+- Not good enough to enable at the time. The 2-bedroom plan (floor plan and roof plan on one page) got worse on all three measures (median room error 22.9 → 42.7), so the agreed rule of "no plan much worse" failed. (Superseded: the two-drawing crop and full-resolution OCR fixed this, and OCR is now on by default.)
+- The indoor metric classifies the AI's room names by keyword, so it is rough. For example, it gives 75.7% for AI-only on plan 1.
+- Sample size is 4 plans with 2 runs each.
+
+**Next steps**
+1. Run OCR on a higher-resolution image than the 1600 px upload, for example by sending a second full-resolution image for OCR only.
+2. Fix the two-drawing page.
+3. Test more plans.
+
+### Limits
+
+- Printed text only.
+- Small text on degraded images reads about 75–78%, and only half of it is
+  high-confidence.
+- Engine reads are serialised behind a lock (about 0.3–1.4 s per image).
+- OCR runs on one background thread with a 6 s budget (`OCR_BUDGET_S`), counted
+  from when the job is queued, so time spent waiting behind another read counts.
+  If the budget runs out the read continues with AI only (`ocr: timeout`). The OCR
+  job is not cancelled: it finishes in the background and its result is dropped.
+  Only while that timed-out job is still running do later reads skip OCR at once
+  (`ocr: busy`); they still make the AI call. Overlapping reads without a timeout
+  queue on the OCR thread and keep their hints (`ocr: ok`).
 
 ## Files
 
@@ -493,8 +864,22 @@ exactly the Ultimate Class condos (Ritz-Carlton, Four Seasons, Scope at
 | `eval_breakdown.py` | accuracy by type, province, area, value band |
 | `estate.py` | in/out of a housing estate, premium, grade bands |
 | `projects.py` | project index and grades → models/projects.json |
+| `evaluate.py` | validation harness and acceptance rule for a feature config; logs to models/experiments.jsonl |
+| `progress.py` | terminal step progress `[n/N] ▶ / ✓` with % and ETA |
 | `api.py` | Flask serving layer |
-| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 48 passed, 1 skipped) |
+| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 315 passed) |
+| `plan_ocr.py` | floor-plan OCR pass: 0°/90° reads, AI hints, floor-size override, cache version 3 |
+| `fetch_ocr.py` | downloads the OpenThai OCR model to `ml/models/ocr/` |
+| `plan_text.py` | OCR text helpers, including `loose_match` (ignores Thai tone and vowel marks) |
+| `make_test_plans.py` | synthetic floor-plan images with known sizes (horizontal/vertical, 14/22 px, clean/degraded) |
+| `eval_plan_ocr.py` | OCR read-rate evaluation (`--n`) and the live AI-only vs AI+OCR check (`--live`) |
+| `test_plan_ocr.py` | tests for `plan_ocr.py` |
+| `test_eval_plan_ocr.py` | tests for `eval_plan_ocr.py` |
+| `test_make_test_plans.py` | tests for `make_test_plans.py` |
+| `plan_dims.py` | reads dimension-line numbers into per-axis chains; picks the floor-plan cluster; drops title-block text |
+| `test_plan_dims.py` | tests for `plan_dims.py` |
+| `eval_real_plans.py` | live AI-only vs AI+dims comparison on real plans (scored against hand-read room sizes) |
+| `test_eval_real_plans.py` | tests for `eval_real_plans.py` |
 
 ## Limits worth repeating
 

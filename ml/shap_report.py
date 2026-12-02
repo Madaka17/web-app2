@@ -66,7 +66,7 @@ def main() -> None:
     per_model = shap_each(bundle, click)
     weights = bundle["weights"]
     phi = sum(float(weights[name]) * p for name, (p, _) in per_model.items())
-    gphi = group_shap(phi)
+    gphi = group_shap(phi, bundle["features"])
     gabs = gphi.abs()
 
     types = click["collateral_type"].to_numpy()
@@ -87,7 +87,7 @@ def main() -> None:
 
     # Model agreement on __default__ group importances.
     per_model_imp = {
-        name: group_shap(p).abs().mean().to_numpy() for name, (p, _) in per_model.items()
+        name: group_shap(p, bundle["features"]).abs().mean().to_numpy() for name, (p, _) in per_model.items()
     }
     model_agreement = {}
     for a, b in itertools.combinations(per_model_imp, 2):

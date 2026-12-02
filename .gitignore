@@ -45,3 +45,8 @@ __pycache__/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# training run logs
+ml/train_logs/
+ml/models/ocr/
+ml/test_data/plans/

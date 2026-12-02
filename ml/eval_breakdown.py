@@ -5,7 +5,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from prepare_data import CATEGORICAL, FEATURES, TARGET, add_features, clean, load_raw, split, to_price
+from prepare_data import CATEGORICAL, TARGET, add_features, clean, load_raw, split, to_price
 from train_models import as_categorical, metrics
 
 bundle = joblib.load("models/ensemble.joblib")
@@ -14,7 +14,7 @@ _, test = split(df)
 
 featured = add_features(test, bundle["reference"])
 area = featured["area_sqm"].to_numpy(dtype=float)
-X_raw = featured[FEATURES]
+X_raw = featured[bundle["features"]]
 X_cat = as_categorical(X_raw, bundle["categories"])
 preds = {n: to_price(m.predict(X_raw if n == "CatBoost" else X_cat), area)
          for n, m in bundle["models"].items()}

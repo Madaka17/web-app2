@@ -37,8 +37,9 @@ from flask_cors import CORS
 from decision import components, decide, wqs
 from estate import ESTATE_TYPES, IN_ESTATE, OUT_ESTATE
 from explain import ensemble_shap, group_shap
-from plan_reader import PlanError, PlanJobs, decode_image, load_env
-from prepare_data import CATEGORICAL, EARTH_M, FEATURES, GEO_RADII_M, _squash, add_features, to_price
+import plan_ocr
+from plan_reader import PlanError, PlanJobs, decode_image, load_env, ocr_enabled
+from prepare_data import CATEGORICAL, EARTH_M, GEO_RADII_M, _squash, add_features, to_price
 
 HERE = Path(__file__).parent
 BUNDLE = joblib.load(HERE / "models/ensemble.joblib")
@@ -89,6 +90,7 @@ FEATURE_LABELS = {
     "area_sqm": ("พื้นที่ใช้สอย", "Maximize"),
     "log_area": ("พื้นที่ใช้สอย (log)", "Maximize"),
     "area_per_unit": ("พื้นที่ต่อหน่วย", "Maximize"),
+    "proj_area_ratio": ("ขนาดห้องเทียบกับค่ากลางในโครงการ", "Maximize"),
     "n_units": ("จำนวนหน่วย", "Building2"),
     "district": ("เขต / อำเภอ", "MapPin"),
     "province": ("จังหวัด", "MapPin"),
@@ -102,6 +104,9 @@ FEATURE_LABELS = {
     "geo2_n": ("จำนวนประกาศในรัศมี 2 กม.", "MapPin"),
     "knn_ppsqm": ("ราคาต่อ ตร.ม. ของ 15 ประกาศที่ใกล้ที่สุด", "MapPin"),
     "knn_dist_m": ("ระยะถึงประกาศเทียบเคียง", "MapPin"),
+    "knn_sz_ppsqm": ("ราคาต่อ ตร.ม. ของประกาศใกล้เคียงที่ขนาดใกล้กัน", "MapPin"),
+    "knn_sz_dist_m": ("ระยะถึงประกาศใกล้เคียงที่ขนาดใกล้กัน", "MapPin"),
+    "knn_iqr": ("การกระจายราคาของประกาศใกล้เคียง", "MapPin"),
     "latitude": ("ละติจูด", "MapPin"),
     "longitude": ("ลองจิจูด", "MapPin"),
     "bedrooms": ("ห้องนอน", "BedDouble"),
@@ -110,8 +115,9 @@ FEATURE_LABELS = {
     "transit_m": ("ระยะถึงรถไฟฟ้า", "MapPin"),
     "estate": ("อยู่ในหมู่บ้านจัดสรรหรือไม่", "Home"),
 }
-# The model has 42 features; a bar chart of all of them is a wall, not an
-# explanation. The panel shows the ones that actually move a prediction.
+# The model has one feature per entry in its bundle (len(BUNDLE["features"])); a
+# bar chart of all of them is a wall, not an explanation. The panel shows the
+# ones that actually move a prediction.
 FEATURES_SHOWN = 8
 
 TYPE_LABELS = {v: k for k, v in PROPERTY_TYPES.items()}
@@ -173,7 +179,8 @@ def _explain(featured: pd.DataFrame, price: float, area: float) -> dict:
     # One row: NoPreCalc is the exact single-point CatBoost path (explain.shap_each_catboost).
     phi, base = ensemble_shap(BUNDLE, featured, shap_mode="NoPreCalc")
     phi_row, base_val = phi[0], float(base[0])
-    groups = group_shap(phi).iloc[0]
+    features = BUNDLE["features"]
+    groups = group_shap(phi, features).iloc[0]
     group_list = sorted(
         ({"key": k, "log": round(float(v), 4), "pct": round((np.exp(v) - 1) * 100, 1)}
          for k, v in groups.items()),
@@ -181,7 +188,7 @@ def _explain(featured: pd.DataFrame, price: float, area: float) -> dict:
     top = np.argsort(-np.abs(phi_row))[:5]
     top_features = []
     for i in top:
-        key = FEATURES[i]
+        key = features[i]
         label, icon = FEATURE_LABELS.get(key, (key, "MapPin"))
         top_features.append({"key": key, "label": label, "icon": icon,
                              "pct": round(float((np.exp(phi_row[i]) - 1) * 100), 1)})
@@ -198,7 +205,7 @@ def _predict_each(featured: pd.DataFrame) -> dict[str, float]:
     """Comparables are looked up from the reference tables in the bundle, the
     same tables and the same code path the models were fitted under."""
     area = featured["area_sqm"].to_numpy(dtype=float)
-    X_raw = featured[FEATURES]
+    X_raw = featured[BUNDLE["features"]]
     X_cat = X_raw.copy()
     for c in CATEGORICAL:
         X_cat[c] = pd.Categorical(X_cat[c], categories=BUNDLE["categories"][c])
@@ -616,4 +623,15 @@ def plan_read_status(job_id: str):
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if not ocr_enabled():
+        logging.info("plan OCR disabled (PLAN_OCR_HINTS=0)")
+    else:
+        ocr_ok, ocr_detail = plan_ocr.status()
+        if ocr_ok:
+            logging.info("plan OCR ready (OpenThai 2.1, %s)", ocr_detail)
+        else:
+            logging.warning(
+                "plan OCR unavailable: %s; floor-plan reads use the AI only. Run: python fetch_ocr.py",
+                ocr_detail,
+            )
     app.run(host="127.0.0.1", port=3030, debug=False)

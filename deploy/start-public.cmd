@@ -10,6 +10,16 @@ if errorlevel 1 (
   exit /b 1
 )
 
+REM Floor-plan OCR model: on by default; skipped only when PLAN_OCR_HINTS=0. Downloads it once if missing; continues if the download fails.
+if not "%PLAN_OCR_HINTS%"=="0" if not exist "ml\models\ocr\OpenThai2.1-OCR-Text\det.onnx" (
+  echo Downloading the floor-plan OCR model once...
+  pushd ml
+  set PYTHONIOENCODING=utf-8
+  .venv\Scripts\python.exe fetch_ocr.py
+  if errorlevel 1 echo OCR model not downloaded. Floor-plan reads use the AI only.
+  popd
+)
+
 REM Model API (127.0.0.1:3030). Takes about a minute to load the model.
 start "openplot-api" cmd /k "cd /d ml && set PYTHONIOENCODING=utf-8 && .venv\Scripts\python.exe api.py"
 

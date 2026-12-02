@@ -1,0 +1,117 @@
+{
+ "seed": 1,
+ "floors": 1,
+ "vertical_dims": false,
+ "font_px": 22,
+ "degrade": false,
+ "font": "tahomabd.ttf",
+ "floor_sizes": [
+  {
+   "floor": 1,
+   "width_m": 14.21,
+   "length_m": 13.82
+  }
+ ],
+ "rooms": [
+  {
+   "floor": 1,
+   "name": "บันได",
+   "width_m": 14.21,
+   "length_m": 2.29,
+   "rect": [
+    40,
+    53,
+    770,
+    171
+   ]
+  },
+  {
+   "floor": 1,
+   "name": "ห้องน้ำ",
+   "width_m": 14.21,
+   "length_m": 11.53,
+   "rect": [
+    40,
+    171,
+    770,
+    763
+   ]
+  }
+ ],
+ "labels": [
+  {
+   "text": "14.21 x 13.82",
+   "kind": "floor_dim",
+   "vertical": false,
+   "room": null,
+   "bbox": [
+    329,
+    19,
+    480,
+    35
+   ],
+   "collides": false
+  },
+  {
+   "text": "บันได",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 0,
+   "font_px": 22,
+   "marks_ok": true,
+   "bbox": [
+    376,
+    93,
+    433,
+    111
+   ],
+   "collides": false
+  },
+  {
+   "text": "14.21 x 2.29",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 0,
+   "bbox": [
+    336,
+    116,
+    473,
+    132
+   ],
+   "collides": false
+  },
+  {
+   "text": "ห้องน้ำ",
+   "kind": "room_name",
+   "vertical": false,
+   "room": 1,
+   "font_px": 22,
+   "marks_ok": false,
+   "bbox": [
+    370,
+    449,
+    439,
+    466
+   ],
+   "collides": false
+  },
+  {
+   "text": "14.21 x 11.53",
+   "kind": "room_dim",
+   "vertical": false,
+   "rotated": false,
+   "font_px": 22,
+   "room": 1,
+   "bbox": [
+    329,
+    470,
+    480,
+    486
+   ],
+   "collides": false
+  }
+ ],
+ "layout_collisions": 0
+}

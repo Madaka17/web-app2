@@ -8,3 +8,10 @@ catboost==1.2.10
 lightgbm==4.7.0
 xgboost==3.4.1
 pyahocorasick==2.3.1
+
+# OCR assist for floor plans (plan_ocr.py)
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+pyclipper==1.4.0
+pillow==12.3.0
+huggingface_hub==2.5.0

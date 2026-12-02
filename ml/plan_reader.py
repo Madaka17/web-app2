@@ -17,8 +17,11 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import copy
+import functools
 import hashlib
 import http.client
+import io
 import json
 import logging
 import math
@@ -33,8 +36,14 @@ import urllib.request
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from PIL import Image
+
+import plan_dims as pd
+import plan_ocr
 
 log = logging.getLogger(__name__)
 
@@ -51,10 +60,71 @@ IDLE_S = 30
 
 MIMES = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_PIXELS = 40_000_000  # larger uploads are refused as bad_image; PIL's own bomb check is weaker
 ROOM_TYPES = ("living", "bedroom", "kitchen", "bathroom", "other")
 # The model guesses rooms too small; with thinking off, a 149 m² floor came back as 84 m².
 SCALE_BELOW = 0.7
 SCALE_TO = 0.85
+
+
+def _env_seconds(name: str, default: float) -> float:
+    """A positive number of seconds from the environment; default when unset, blank or invalid."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value) and value > 0:
+        return value
+    log.warning("%s=%r is not a positive number of seconds; using %s", name, raw, default)
+    return default
+
+
+# OCR hints. OCR runs before the model call. Past OCR_BUDGET_S the read goes on
+# without hints; the OCR thread is not cancelled and its result is discarded.
+# Pi CPUs need ~10-15 s per plan, so the Pi sets PLAN_OCR_BUDGET_S (e.g. 25).
+OCR_BUDGET_S = _env_seconds("PLAN_OCR_BUDGET_S", 6.0)
+# OCR reads the full upload; read_lines downscales to this long edge itself.
+OCR_MAX_SIDE = 3600
+# The AI copy: the browser used to send 1600 px JPEG q85, so the model input stays the same.
+AI_LONG_EDGE = 1600
+AI_JPEG_QUALITY = 85
+# A page with several drawings is cropped to the floor plan only if that box covers less of the page.
+CROP_MAX_AREA_FRAC = 0.85
+# A crop whose long edge is at most AI_LONG_EDGE is sent at this quality (ai_image passes it through).
+# A larger crop is downscaled and re-encoded at AI_JPEG_QUALITY (q85), as any upload is.
+CROP_JPEG_QUALITY = 95
+# One OCR thread for the process. A timed-out pass keeps it busy until it finishes.
+# The pool thread is non-daemon, so interpreter exit joins it. That is acceptable:
+# a job is bounded by the engine's own run time (a few seconds), and a timed-out
+# job is only waited on at exit, never by a request.
+_ocr_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="plan-ocr")
+_ocr_gate = threading.Lock()  # held only for the check-and-submit, never during OCR
+_ocr_future = None  # the latest submitted job
+_ocr_timed_out = None  # the job that went over budget; reads skip OCR while it runs
+OCR_FLOOR_CONF = 0.90
+OCR_LABEL_CONF = 0.80
+OCR_SIDE_RANGE = (3.0, 60.0)
+# An OCR size replaces an AI floor only if OCR area / AI area is in this range.
+OCR_MATCH_RATIO = (0.8, 1.25)
+# With no AI floor_sizes, an OCR size must be in this range of the AI room total and
+# not below it: the reader exists because the AI undercounts, so the override only scales up.
+OCR_ROOM_RATIO = (0.4, 2.5)
+# With AI floor_sizes, a candidate must cover this share of the floor's AI room total.
+OCR_FLOOR_ROOM_SHARE = 0.95
+# An OCR size within this tolerance of a printed room dim (either orientation) is a room label.
+ROOM_DIM_TOL = 0.02
+# Rooms on an overridden floor are rescaled only when their total is off by more than this.
+RESCALE_TOLERANCE = 0.15
+_DIM_RE = re.compile(r"^\s*(\d{1,2}[.,]\d{1,2})\s*[xX×*]\s*(\d{1,2}[.,]\d{1,2})\s*(ม\.?|m\.?)?\s*$")
+_THAI_RE = re.compile(r"[฀-๿]")
+HINT_HEADER = "ข้อความที่อ่านได้จากแปลนด้วย OCR (ใช้ตัวเลขเหล่านี้ประกอบการอ่านแปลน):"
+HINT_MAX_CHARS = 2000
+HINT_MAX_DIMS = 15
+HINT_MAX_LABELS = 40
+_ocr_warned = False  # the "OCR unavailable" warning is logged once per process
 
 PER_IP_PER_DAY = 5
 PER_DAY = 200  # about $4 at ~$0.02 a read, under the account's $5 budget
@@ -62,7 +132,10 @@ MAX_PENDING = 10
 CACHE_SIZE = 200
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
-CACHE_VERSION = 2
+# 7: OCR-fallback reads (model missing, timed out, busy) were cached under ":ocr" before the
+# no-cache-on-fallback rule. Bumping drops those, so they are not served for default reads.
+# Also drops reads cached before the has_scale check existed.
+CACHE_VERSION = 7
 JOB_TTL_S = 3600
 BANGKOK = timezone(timedelta(hours=7))
 
@@ -101,6 +174,22 @@ def load_env(path: Path = Path(__file__).resolve().parent.parent / ".env") -> No
             os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
+def _open_checked(image: bytes) -> Image.Image:
+    """The decoded image, or PlanError('bad_image') if it does not decode or is over MAX_PIXELS.
+
+    Opened and fully loaded here, so a truncated file or a decompression bomb is refused
+    before anything is sent on.
+    """
+    try:
+        im = Image.open(io.BytesIO(image))
+        im.load()
+    except Exception as e:
+        raise PlanError("bad_image") from e
+    if im.width * im.height > MAX_PIXELS:
+        raise PlanError("bad_image")
+    return im
+
+
 def decode_image(b64: str, mime: str) -> bytes:
     """Validated image bytes, or PlanError('bad_image')."""
     if mime not in MIMES or not isinstance(b64, str):
@@ -116,6 +205,8 @@ def decode_image(b64: str, mime: str) -> bytes:
     )
     if not data or len(data) > MAX_IMAGE_BYTES or not magic_ok:
         raise PlanError("bad_image")
+    with _open_checked(data):
+        pass
     return data
 
 
@@ -164,7 +255,13 @@ def clean(raw: dict) -> dict:
         }))
     if not found:
         raise PlanError("unreadable")
+    # Floors that apply_hints already rescaled from OCR are left alone, so they are not scaled twice.
+    sizes = raw.get("floor_sizes") if isinstance(raw.get("floor_sizes"), list) else []
+    scaled = {int(_num(s.get("floor"), 1, 5, 0)) for s in sizes
+              if isinstance(s, dict) and s.get("scaled") is True}
     for floor, area in _floor_areas(raw).items():
+        if floor in scaled:
+            continue
         on_floor = [room for f, room in found if f == floor]
         covered = sum(room["width_m"] * room["length_m"] for room in on_floor)
         # shortcut: assumes rooms fill the floor's bounding box; an L-shaped house comes out too big. Upgrade by asking the model for room positions.
@@ -185,15 +282,311 @@ def clean(raw: dict) -> dict:
     }
 
 
-def parse(text: str) -> dict:
-    """First {...} block in the reply, cleaned. Prose around it is ignored."""
+def parse_raw(text: str) -> dict:
+    """First {...} block in the reply, as the model wrote it. Prose around it is ignored."""
     m = re.search(r"\{.*\}", text or "", re.S)
     if not m:
         raise PlanError("unreadable")
     try:
-        return clean(json.loads(m.group(0)))
+        raw = json.loads(m.group(0))
     except json.JSONDecodeError:
         raise PlanError("unreadable")
+    if not isinstance(raw, dict):
+        raise PlanError("unreadable")
+    return raw
+
+
+def parse(text: str) -> dict:
+    """First {...} block in the reply, cleaned. Prose around it is ignored."""
+    return clean(parse_raw(text))
+
+
+def ocr_hints(lines: list[dict]) -> dict:
+    """Floor sizes, other W x L dims and Thai labels from OCR lines.
+
+    floor_sizes: confidence >= OCR_FLOOR_CONF and both sides in OCR_SIDE_RANGE, largest area first.
+    dims: every other W x L line, at any confidence, so the model can weigh it.
+    labels: Thai lines with confidence >= OCR_LABEL_CONF, at most HINT_MAX_LABELS.
+    """
+    floor_sizes, dims, labels = [], [], []
+    lo, hi = OCR_SIDE_RANGE
+    for ln in lines:
+        text = str(ln.get("text", ""))
+        conf = float(ln.get("confidence", 0.0))
+        m = _DIM_RE.match(text)
+        if m:
+            w = float(m.group(1).replace(",", "."))
+            length = float(m.group(2).replace(",", "."))
+            if conf >= OCR_FLOOR_CONF and lo <= w <= hi and lo <= length <= hi:
+                floor_sizes.append({"width_m": w, "length_m": length, "confidence": conf})
+            else:
+                dims.append({"text": f"{w:.2f} x {length:.2f}", "confidence": conf})
+        elif _THAI_RE.search(text) and conf >= OCR_LABEL_CONF and len(labels) < HINT_MAX_LABELS:
+            labels.append({"text": " ".join(text.split()), "confidence": conf})
+    floor_sizes.sort(key=lambda f: f["width_m"] * f["length_m"], reverse=True)
+    return {"floor_sizes": floor_sizes, "dims": dims, "labels": labels, "ocr_lines": len(lines)}
+
+
+def hint_text(hints: dict) -> str:
+    """The Thai paragraph appended to PROMPT, or "" when there is nothing to say.
+
+    Items are added in order until the paragraph would pass HINT_MAX_CHARS.
+    """
+    sections = [
+        ("ขนาด W x L ที่อ่านได้ชัด (อาจเป็นขนาดชั้นหรือขนาดห้อง)",
+         [f"[{f['confidence']:.2f}] {f['width_m']:.2f} x {f['length_m']:.2f}"
+          for f in hints["floor_sizes"]]),
+        ("ขนาดอื่น", [f"[{d['confidence']:.2f}] {d['text']}" for d in hints["dims"][:HINT_MAX_DIMS]]),
+        ("ข้อความ", [f"[{t['confidence']:.2f}] {t['text']}" for t in hints["labels"][:HINT_MAX_LABELS]]),
+    ]
+    if not any(items for _, items in sections):
+        return ""
+    kept = {label: [] for label, _ in sections}
+
+    def render() -> str:
+        parts = [f"{label}: " + "; ".join(kept[label]) + "." for label, _ in sections if kept[label]]
+        return " ".join([HINT_HEADER] + parts)
+
+    for label, items in sections:
+        for item in items:
+            kept[label].append(item)
+            if len(render()) > HINT_MAX_CHARS:
+                kept[label].pop()
+                return render()
+    return render()
+
+
+def _dim_area(text: str) -> float:
+    """Area of a "W x L" string as ocr_hints writes it; 0 if it does not parse."""
+    m = re.match(r"\s*([\d.]+)\s*x\s*([\d.]+)", text)
+    return float(m.group(1)) * float(m.group(2)) if m else 0.0
+
+
+def _same_dims(w: float, length: float, room_w: float, room_l: float) -> bool:
+    """True if W x L matches a room's W x L within ROOM_DIM_TOL, in either orientation."""
+    def close(a: float, b: float) -> bool:
+        return abs(a - b) <= ROOM_DIM_TOL * b
+    return (close(w, room_w) and close(length, room_l)) or (close(w, room_l) and close(length, room_w))
+
+
+def _dedupe(sizes: list[dict]) -> list[dict]:
+    """Keep the first of each pair of reads within ROOM_DIM_TOL on both dims and area."""
+    kept: list[dict] = []
+    for size in sizes:
+        area = size["width_m"] * size["length_m"]
+        if not any(_same_dims(size["width_m"], size["length_m"], k["width_m"], k["length_m"])
+                   and abs(area - k["width_m"] * k["length_m"]) <= ROOM_DIM_TOL * k["width_m"] * k["length_m"] + 1e-9
+                   for k in kept):
+            kept.append(size)
+    return kept
+
+
+def apply_hints(raw: dict, hints: dict) -> tuple[dict, dict]:
+    """Apply OCR floor sizes to the model's raw answer, before clean(). Returns (raw, sources).
+
+    The input is not mutated. OCR sizes that match a printed room dim (ROOM_DIM_TOL,
+    either orientation) are room labels and are dropped first.
+
+    With AI floor_sizes, a candidate qualifies for a floor only if OCR area / AI floor
+    area is in OCR_MATCH_RATIO and its area is at least OCR_FLOOR_ROOM_SHARE of the
+    floor's AI room total. If a floor has two or more qualifying candidates, it is
+    skipped as ambiguous. The rest are matched greedily by smallest relative
+    difference, each candidate used at most once.
+
+    Without AI floor_sizes, one OCR size can only become floor 1 of a one-floor house.
+    It must be in OCR_ROOM_RATIO of the room total and not below it (upscale only),
+    and no smaller than the largest OCR dim. With more than one floor and no AI
+    floor_sizes, nothing is overridden.
+
+    Rooms on an overridden floor are rescaled to the OCR area when their total is
+    off by more than RESCALE_TOLERANCE, up or down. Each overridden floor entry
+    gets "scaled": True, and clean() skips rescaling those floors. The marker is
+    removed from the model's own entries first, so the model cannot set it.
+
+    sources["floor_override"] lists, by floor, each applied override as
+    {"floor", "ai_area", "ocr_area", "basis"} and each skipped floor as
+    {"floor", "skipped": "ambiguous"}. basis is "floor_size" when the AI gave a floor
+    size, or "rooms" when ai_area is the AI room total. The list is [] if nothing happened.
+    """
+    out = copy.deepcopy(raw)
+    sources = {"floor_sizes": "ai", "ocr_lines": hints.get("ocr_lines", 0), "floor_override": []}
+    if isinstance(out, dict) and isinstance(out.get("floor_sizes"), list):
+        for s in out["floor_sizes"]:
+            if isinstance(s, dict):
+                s.pop("scaled", None)
+    ocr_sizes = hints.get("floor_sizes") or []
+    if not ocr_sizes or not isinstance(raw, dict):
+        return out, sources
+    floors = int(_num(raw.get("floors"), 1, 5, 1))
+    rooms = out.get("rooms") if isinstance(out.get("rooms"), list) else []
+    rooms = [r for r in rooms[:30] if isinstance(r, dict)]  # clean() reads at most 30
+
+    def room_floor(r):
+        f = int(_num(r.get("floor"), 1, 5, 0)) or None
+        return f if f is not None else (1 if floors == 1 else None)
+
+    def floor_rooms(floor):
+        """(rooms on the floor, their total area), with the same clamps clean() uses."""
+        on = [r for r in rooms if room_floor(r) == floor]
+        total = sum(_num(r.get("width_m"), 0.5, 30, 0.5) * _num(r.get("length_m"), 0.5, 30, 0.5)
+                    for r in on)
+        return on, total
+
+    def size_area(size) -> float:
+        return size["width_m"] * size["length_m"]
+
+    if floors > 1 and any(int(_num(r.get("floor"), 1, 5, 0)) == 0 for r in rooms):
+        # Without a floor on every room, the rooms cannot be assigned to floors, so no floor can be checked.
+        sources["floor_override"] = [{"skipped": "rooms_without_floor"}]
+        return out, sources
+    room_dims = [(_num(r.get("width_m"), 0.5, 30, 0.5), _num(r.get("length_m"), 0.5, 30, 0.5))
+                 for r in rooms]
+    candidates = [size for size in ocr_sizes
+                  if not any(_same_dims(size["width_m"], size["length_m"], w, l) for w, l in room_dims)]
+    candidates = _dedupe(candidates)
+    if not candidates:
+        return out, sources
+
+    overrides = {}  # floor -> (OCR size, reference area, basis)
+    skipped = []
+    ai_areas = _floor_areas(raw)
+    if ai_areas:
+        pairs = []  # (relative difference, floor, index into candidates)
+        for floor, ai_area in ai_areas.items():
+            _, room_total = floor_rooms(floor)
+            qualifying = [i for i, size in enumerate(candidates)
+                          if OCR_MATCH_RATIO[0] <= size_area(size) / ai_area <= OCR_MATCH_RATIO[1]
+                          and size_area(size) >= OCR_FLOOR_ROOM_SHARE * room_total]
+            if len(qualifying) > 1:
+                skipped.append(floor)
+                continue
+            for i in qualifying:
+                pairs.append((abs(size_area(candidates[i]) / ai_area - 1), floor, i))
+        used = set()
+        for _, floor, i in sorted(pairs):
+            if floor in overrides or i in used:
+                continue
+            overrides[floor] = (candidates[i], ai_areas[floor], "floor_size")
+            used.add(i)
+    elif floors == 1 and len(candidates) == 1:
+        size = candidates[0]
+        area = size_area(size)
+        dim_max = max((_dim_area(d["text"]) for d in hints.get("dims") or []), default=0.0)
+        on, total = floor_rooms(1)
+        if (on and area >= dim_max and OCR_ROOM_RATIO[0] <= area / total <= OCR_ROOM_RATIO[1]
+                and area >= total):
+            overrides[1] = (size, total, "rooms")
+    if not overrides and not skipped:
+        return out, sources
+
+    if overrides:
+        kept = [s for s in (out.get("floor_sizes") if isinstance(out.get("floor_sizes"), list) else [])
+                if not (isinstance(s, dict) and int(_num(s.get("floor"), 1, 5, 0)) in overrides)]
+        out["floor_sizes"] = kept + [
+            {"floor": f, "width_m": size["width_m"], "length_m": size["length_m"], "scaled": True}
+            for f, (size, _, _) in overrides.items()
+        ]
+        for floor, (size, _, _) in overrides.items():
+            ocr_area = size_area(size)
+            on_floor, total = floor_rooms(floor)
+            if on_floor and abs(total / ocr_area - 1) > RESCALE_TOLERANCE:
+                k = math.sqrt(ocr_area / total)
+                for r in on_floor:
+                    r["width_m"] = _num(r.get("width_m"), 0.5, 30, 0.5) * k
+                    r["length_m"] = _num(r.get("length_m"), 0.5, 30, 0.5) * k
+        sources["floor_sizes"] = "ocr"
+
+    entries = [{"floor": f, "ai_area": round(ref, 2), "ocr_area": round(size_area(size), 2), "basis": basis}
+               for f, (size, ref, basis) in overrides.items()]
+    entries += [{"floor": f, "skipped": "ambiguous"} for f in skipped]
+    sources["floor_override"] = sorted(entries, key=lambda e: e.get("floor", 0))
+    return out, sources
+
+
+def ocr_enabled() -> bool:
+    """True unless PLAN_OCR_HINTS is exactly "0". On by default since 2026-12-01 (full-resolution OCR).
+
+    Any other value, or unset, enables OCR. Whether OCR actually runs also needs the model
+    (plan_ocr.available()); without it the read goes ahead with the AI only.
+    Read on every call, not at import, so tests can monkeypatch the environment.
+    """
+    return os.environ.get("PLAN_OCR_HINTS", "").strip() != "0"
+
+
+def plan_cache_key(image: bytes) -> str:
+    """Cache key for one read. The OCR flag is part of it, so OCR-on and OCR-off reads never share an entry.
+
+    Note: the default path is now ":ocr". Old ":no-ocr" entries were made with OCR off, which is
+    what PLAN_OCR_HINTS=0 gives now, so they stay correct and are never served for default reads.
+    """
+    return hashlib.sha256(image).hexdigest() + (":ocr" if ocr_enabled() else ":no-ocr")
+
+
+def _cacheable(result: dict) -> bool:
+    """A read is cached only if it had what its cache key promises.
+
+    With OCR on, a read whose OCR did not run to completion (model missing, timed out, busy,
+    error) is AI-only, and must not be served later as if it had OCR. With OCR off, every read is AI-only by design.
+    """
+    if not ocr_enabled():
+        return True
+    return result.get("sources", {}).get("ocr") == "ok"
+
+
+def _flatten_white(im: Image.Image) -> Image.Image:
+    """RGB copy of im with any transparency composited onto white."""
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        return Image.alpha_composite(white, rgba).convert("RGB")
+    return im.convert("RGB")
+
+
+def _floor_plan_crop(image: bytes, lines: list[dict]) -> tuple[bytes, str, list[int]] | None:
+    """(AI image, mime, bbox) cropped to the floor plan, when the page holds several drawings and
+    that box covers under CROP_MAX_AREA_FRAC of the page. None otherwise, including for bytes that
+    do not decode. The bbox is in whole pixels of the full upload, rounded outward."""
+    try:
+        im = _open_checked(image)
+    except PlanError:
+        return None
+    with im:
+        w, h = im.size
+        box = pd.floor_plan_bbox(lines, w, h)
+        if box is None:
+            return None
+        x0 = max(0, math.floor(round(box[0], 3)))
+        y0 = max(0, math.floor(round(box[1], 3)))
+        x1 = min(w, math.ceil(round(box[2], 3)))
+        y1 = min(h, math.ceil(round(box[3], 3)))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        if (x1 - x0) * (y1 - y0) >= CROP_MAX_AREA_FRAC * w * h:
+            return None
+        buf = io.BytesIO()
+        _flatten_white(im.crop((x0, y0, x1, y1))).save(buf, "JPEG", quality=CROP_JPEG_QUALITY)
+    ai_bytes, ai_mime = ai_image(buf.getvalue(), "image/jpeg")
+    return ai_bytes, ai_mime, [x0, y0, x1, y1]
+
+
+def ai_image(image: bytes, mime: str) -> tuple[bytes, str]:
+    """The copy the model reads: long edge AI_LONG_EDGE, flattened onto white, JPEG q85.
+
+    An image whose long edge is already at most AI_LONG_EDGE and that decodes cleanly is
+    returned as the same bytes, not re-encoded. Input that does not decode, or is over
+    MAX_PIXELS, raises PlanError("bad_image"). The full upload is never sent to the model.
+    """
+    with _open_checked(image) as im:
+        w, h = im.size
+        if max(w, h) <= AI_LONG_EDGE:
+            return image, mime
+        flat = _flatten_white(im)
+    scale = AI_LONG_EDGE / max(w, h)
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    flat = flat.resize(size, Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=AI_JPEG_QUALITY)
+    return buf.getvalue(), "image/jpeg"
 
 
 def _expire(resp, expired: threading.Event) -> None:
@@ -207,12 +600,138 @@ def _expire(resp, expired: threading.Event) -> None:
         pass
 
 
-def read_plan(image: bytes, mime: str) -> dict:
-    """One streamed model call. Never retried: a failed call may still be billed."""
+def _submit_ocr(image: bytes, ocr):
+    """Queue one OCR job on the pool. Returns None only while a timed-out job is still running.
+
+    An overlapping job that is not timed out just queues behind the running one.
+    """
+    global _ocr_future
+    with _ocr_gate:
+        if _ocr_timed_out is not None and not _ocr_timed_out.done():
+            return None
+        _ocr_future = _ocr_pool.submit(ocr, image)
+        return _ocr_future
+
+
+def _mark_timed_out(future) -> None:
+    global _ocr_timed_out
+    with _ocr_gate:
+        _ocr_timed_out = future
+
+
+def _image_size(image: bytes, lines: list[dict]) -> tuple[float, float]:
+    """Pixel size of the plan. If the bytes do not decode, the extent of the OCR boxes stands in."""
+    if not lines:
+        return 0.0, 0.0
+    try:
+        with Image.open(io.BytesIO(image)) as im:
+            return float(im.width), float(im.height)
+    except Exception:
+        pts = [p for ln in pd.usable_lines(lines) for p in ln["box"]]
+        if not pts:
+            return 0.0, 0.0
+        return max(p[0] for p in pts), max(p[1] for p in pts)
+
+
+def _dims_info(image: bytes, lines: list[dict]) -> dict:
+    """Dimension numbers, axis chains and drawing-area Thai labels from the OCR lines."""
+    img_w, img_h = _image_size(image, lines)
+    dims = pd.floor_plan_dims(lines, pd.dimension_numbers(lines), img_w, img_h)
+    area = pd.drawing_area(lines, dims, img_w, img_h)
+    labels, dropped = pd.split_labels(lines, area)
+    ref = ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2)
+    return {"dims": dims, "summary": pd.axis_summary(pd.chains(dims), ref=ref),
+            "labels": labels, "labels_dropped": dropped}
+
+
+def ocr_paragraph(image: bytes, lines: list[dict], hints: dict) -> tuple[str, dict]:
+    """(prompt paragraph, dims info). Dimension chains when at least 2 numbers are found, else the
+    W x L hint text. Thai labels are limited to the drawing area in both cases."""
+    info = _dims_info(image, lines)
+    if len(info["dims"]) >= 2:
+        return pd.dims_hint_text(info["summary"], info["labels"]), info
+    return hint_text({**hints, "labels": info["labels"]}), info
+
+
+def _dims_source(info: dict) -> dict:
+    s = info["summary"]
+    return {"x_segments": s["x"]["segments"], "y_segments": s["y"]["segments"],
+            "x_total": s["x"]["total"], "y_total": s["y"]["total"],
+            "labels_kept": len(info["labels"]), "labels_dropped": info["labels_dropped"]}
+
+
+def _ocr_hints_for(image: bytes, ocr) -> tuple[dict, str, list[dict]]:
+    """(hints, status, lines) with status ok | unavailable | error | timeout | busy. Never raises.
+    lines are the raw OCR lines when status is ok, otherwise [].
+
+    ocr=None uses plan_ocr.read_lines when plan_ocr.available(). OCR runs on a
+    background thread and waits at most OCR_BUDGET_S from submission, so queue
+    time counts too. A job that goes over budget is left running and its result
+    discarded. Only while that timed-out job is still running do later reads get
+    "busy" without waiting; overlapping reads otherwise queue on the OCR thread.
+    """
+    global _ocr_warned
+    empty = ocr_hints([])
+    if ocr is None:
+        if not plan_ocr.available():
+            if not _ocr_warned:
+                _ocr_warned = True
+                log.warning("plan OCR unavailable; reading with AI only")
+            return empty, "unavailable", []
+        ocr = functools.partial(plan_ocr.read_lines, max_side=OCR_MAX_SIDE,
+                                timeout_s=max(OCR_BUDGET_S - 1.0, 1.0))
+    future = _submit_ocr(image, ocr)
+    if future is None:
+        log.warning("plan OCR still running from a timed-out read; reading with AI only")
+        return empty, "busy", []
+    try:
+        lines = future.result(timeout=OCR_BUDGET_S)
+        hints = ocr_hints(lines)
+    except FutureTimeout:
+        _mark_timed_out(future)
+        log.warning("plan OCR over budget (%.1fs, queue time included); reading with AI only", OCR_BUDGET_S)
+        return empty, "timeout", []
+    except Exception as e:
+        log.warning("plan OCR failed; reading with AI only: %s", e)
+        return empty, "error", []
+    return hints, "ok", lines
+
+
+def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
+    """One streamed model call, after OCR hints. Never retried: a failed call may still be billed."""
     key = os.environ.get("TOKENME_API_KEY", "").strip()
     if not key:
         raise PlanError("config")
-    b64 = base64.b64encode(image).decode()
+    # The flag is read here and again at submit (plan_cache_key). A known narrow race:
+    # if it changed between the two, a read could be cached under the wrong key. This is
+    # acceptable because PLAN_OCR_HINTS is process config that does not change at runtime.
+    # Refuses undecodable or oversized input before OCR runs or anything is sent.
+    ai_bytes, ai_mime = ai_image(image, mime)
+    hints = None  # None: OCR is off, so there are no hints and no override
+    lines: list[dict] = []
+    if ocr is not None or ocr_enabled():
+        hints, ocr_status, lines = _ocr_hints_for(image, ocr)
+    else:
+        ocr_status = "disabled"
+    paragraph = ""
+    dims_info = None
+    if hints is not None:
+        try:
+            paragraph, dims_info = ocr_paragraph(image, lines, hints)
+        except Exception as e:  # the dims hint is optional: the AI read still goes ahead without it
+            log.warning("plan dims hint failed; reading without it: %s", e)
+            paragraph, dims_info, ocr_status = "", None, "error"
+    prompt = PROMPT + "\n\n" + paragraph if paragraph else PROMPT
+    crop = None
+    if ocr_status == "ok":
+        try:
+            cropped = _floor_plan_crop(image, lines)
+        except Exception as e:  # the crop is optional: the read goes ahead on the full page
+            log.warning("plan floor-plan crop failed; reading the full page: %s", e)
+            cropped = None
+        if cropped is not None:
+            ai_bytes, ai_mime, crop = cropped
+    b64 = base64.b64encode(ai_bytes).decode()
     body = json.dumps({
         "model": MODEL,
         "temperature": 0,
@@ -221,8 +740,8 @@ def read_plan(image: bytes, mime: str) -> dict:
         # With thinking on, the model spent all 20k tokens reasoning and answered nothing.
         "chat_template_kwargs": {"thinking": False},
         "messages": [{"role": "user", "content": [
-            {"type": "text", "text": PROMPT},
-            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": f"data:{ai_mime};base64,{b64}"}},
         ]}],
     }).encode()
     req = urllib.request.Request(URL, body, {
@@ -299,7 +818,18 @@ def read_plan(image: bytes, mime: str) -> dict:
                     time.monotonic() - start, finish_reason, data_lines)
     else:
         log.info("plan read: ok in %.0fs, %d chars", time.monotonic() - start, len(text))
-    return parse(text)  # empty text raises PlanError("unreadable")
+    raw = parse_raw(text)  # empty text raises PlanError("unreadable")
+    if hints is None:
+        sources = {"floor_sizes": "ai", "ocr_lines": 0, "floor_override": []}
+    else:
+        raw, sources = apply_hints(raw, hints)
+    result = clean(raw)
+    result["sources"] = {**sources, "ocr": ocr_status}
+    if dims_info is not None and ocr_status == "ok":
+        result["sources"]["dims"] = _dims_source(dims_info)
+    if crop is not None:
+        result["sources"]["crop"] = {"bbox": crop, "reason": "multiple_drawings"}
+    return result
 
 
 class PlanJobs:
@@ -364,7 +894,7 @@ class PlanJobs:
                     os.unlink(tmp)
 
     def submit(self, image: bytes, mime: str, client: str) -> dict:
-        digest = hashlib.sha256(image).hexdigest()
+        digest = plan_cache_key(image)  # reads the OCR flag too; see the note in read_plan
         with self._lock:
             now = self._now()
             for jid in [j for j, v in self._jobs.items() if now - v["created"] > JOB_TTL_S]:
@@ -397,11 +927,12 @@ class PlanJobs:
             update = {"status": "error", "code": "upstream"}
         else:
             update = {"status": "done", "result": result}
-            with self._lock:
-                self._cache[digest] = result
-                while len(self._cache) > CACHE_SIZE:
-                    self._cache.popitem(last=False)
-                self._save_cache()  # under the lock so a slower write cannot overwrite a newer snapshot
+            if _cacheable(result):
+                with self._lock:
+                    self._cache[digest] = result
+                    while len(self._cache) > CACHE_SIZE:
+                        self._cache.popitem(last=False)
+                    self._save_cache()  # under the lock so a slower write cannot overwrite a newer snapshot
         with self._lock:
             if job_id in self._jobs:
                 self._jobs[job_id].update(update)
