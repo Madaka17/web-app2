@@ -26,7 +26,7 @@ from decision import (
     fit_type_threshold, screening, wqs,
 )
 from evaluation import conformal_ratio_bounds, coverage, iaao
-from prepare_data import TARGET, clean, load_raw, split, to_price
+from prepare_data import PROPERTY_TYPES, TARGET, clean, load_raw, split, to_price
 from train_models import app_views, as_categorical
 
 BUNDLE = Path("models/ensemble.joblib")
@@ -166,10 +166,14 @@ def fit_confidence_view(bundle: dict, cal):
     frame_b = cal[half == 1]
     X_b, ape_b = _confidence_data(bundle, frame_b)
     p_b = pipe.predict_proba(X_b)[:, 1]
+    types_b = frame_b["collateral_type"].to_numpy()
+    # Every property type gets its own cut, even when half B is too small for
+    # it to accept anything (alpha None), so no type falls back to __default__.
     thresholds = {
-        key: fit_type_threshold(p_b[mask], ape_b[mask])
-        for key, mask in _masks(frame_b).items()
+        ptype: fit_type_threshold(p_b[types_b == ptype], ape_b[types_b == ptype])
+        for ptype in PROPERTY_TYPES
     }
+    thresholds["__default__"] = fit_type_threshold(p_b, ape_b)
     return pipe, thresholds
 
 

@@ -252,7 +252,7 @@ def test_fit_confidence_view_thresholds_per_type_on_half_b(stub_prices):
     # 1,200 rows: each half holds 300 per type, enough for per-type thresholds
     cal = _cal_frame(n=1200)
     pipe, thresholds = calibrate.fit_confidence_view(stub_prices, cal)
-    assert set(thresholds) == {"__default__", "คอนโด", "ที่ดิน"}
+    assert set(thresholds) == {"__default__", *PROPERTY_TYPES}
     for seg in thresholds.values():
         assert set(seg) == {"alpha", "beta", "n", "accept_share", "accept_mdape", "accept_mdape_p80"}
 
@@ -260,6 +260,37 @@ def test_fit_confidence_view_thresholds_per_type_on_half_b(stub_prices):
     assert set(report) == set(calibrate._masks(_cal_frame(n=1200)))
     for labels in report.values():
         assert set(labels) <= {"accept", "defer", "reject"}
+
+
+def test_fit_confidence_view_small_type_never_falls_back(stub_prices):
+    # 1,200 rows, then the last 40 rows are re-labelled as a second type, so
+    # half B (odd rows) holds about 20 of it: too few to pass MIN_ACCEPT_ROWS.
+    # That type must still get its own threshold with alpha None, not fall
+    # back to __default__.
+    cal = _cal_frame(n=1200)
+    small = PROPERTY_TYPES[1]
+    cal.loc[cal.index[-40:], "collateral_type"] = small
+    _, thresholds = calibrate.fit_confidence_view(stub_prices, cal)
+
+    assert set(thresholds) == {"__default__", *PROPERTY_TYPES}
+    assert thresholds[small]["alpha"] is None
+    assert thresholds[small]["accept_share"] == 0.0
+
+
+def _confidence_frame(n=4) -> pd.DataFrame:
+    return pd.DataFrame({
+        "collateral_type": [PROPERTY_TYPES[0]] * n,
+        "knn_iqr": [0.1] * n,
+        "proj_n": [5.0] * n,
+        "knn_dist_m": [120.0] * n,
+        "comp_n": [3.0] * n,
+        "bedrooms": [2.0] * n,
+        "building_age": [-1.0] * n,
+        "project_key": [None] * n,
+        "sd_n": [30.0] * n,
+        "band_n": [30.0] * n,
+        "dt_n": [30.0] * n,
+    })
 
 
 from score_listings import body_for  # noqa: E402
