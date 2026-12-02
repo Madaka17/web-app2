@@ -21,7 +21,10 @@ from pathlib import Path
 import joblib
 import numpy as np
 
-from decision import components, decide, fit_thresholds, screening, wqs
+from decision import (
+    components, confidence_features, decide, fit_confidence, fit_thresholds,
+    fit_type_threshold, screening, wqs,
+)
 from evaluation import conformal_ratio_bounds, coverage, iaao
 from prepare_data import TARGET, clean, load_raw, split, to_price
 from train_models import app_views, as_categorical
@@ -139,6 +142,59 @@ def score_decision(bundle: dict, decision: dict, test) -> dict:
     return report
 
 
+def _confidence_data(bundle: dict, frame):
+    """Confidence inputs and the ensemble's APE (in percent) per row."""
+    per_model = predict_each(bundle, frame)
+    ensemble = _blend(bundle, per_model)
+    comp = components(per_model, ensemble, frame)
+    actual = frame[TARGET].to_numpy(dtype=float)
+    ape = np.abs(ensemble - actual) / actual * 100
+    return confidence_features(comp, frame), ape
+
+
+def fit_confidence_view(bundle: dict, cal):
+    """Learned P(error <= 10%) and per-type accept thresholds for one view.
+
+    The calibration fold is split by row parity (after sorting by the original
+    index): half A fits the confidence model, half B sets the thresholds per
+    property type (and __default__) on the model's probabilities for unseen rows.
+    """
+    cal = cal.sort_index()
+    half = np.arange(len(cal)) % 2
+    X_a, ape_a = _confidence_data(bundle, cal[half == 0])
+    pipe = fit_confidence(X_a, ape_a)
+    frame_b = cal[half == 1]
+    X_b, ape_b = _confidence_data(bundle, frame_b)
+    p_b = pipe.predict_proba(X_b)[:, 1]
+    thresholds = {
+        key: fit_type_threshold(p_b[mask], ape_b[mask])
+        for key, mask in _masks(frame_b).items()
+    }
+    return pipe, thresholds
+
+
+def score_decision_v2(bundle: dict, pipe, thresholds: dict, test) -> dict:
+    """Label each test row with its type's thresholds (__default__ otherwise),
+    then screen the labels within each segment, as score_decision does."""
+    per_model = predict_each(bundle, test)
+    pred = _blend(bundle, per_model)
+    X = confidence_features(components(per_model, pred, test), test)
+    p = pipe.predict_proba(X)[:, 1]
+    actual = test[TARGET].to_numpy(dtype=float)
+    types = test["collateral_type"].to_numpy()
+    labels = np.full(len(types), "defer", dtype=object)
+    for ptype in np.unique(types):
+        mask = types == ptype
+        seg = thresholds.get(ptype, thresholds["__default__"])
+        labels[mask] = decide(p[mask], seg["alpha"], seg["beta"])
+    report = {}
+    for key, mask in _masks(test).items():
+        if not mask.any():
+            continue
+        report[key] = screening(labels[mask], pred[mask], actual[mask])
+    return report
+
+
 def main() -> None:
     bundle = joblib.load(BUNDLE)
     df, _ = clean(load_raw())
@@ -154,8 +210,17 @@ def main() -> None:
     decision = {key: fit_decision(bundle, cal_views[view]) for key, view in VIEWS.items()}
     decision_test = {key: score_decision(bundle, decision[key], test_views[view])
                      for key, view in VIEWS.items()}
+    confidence, decision_v2 = {}, {}
+    for key, view in VIEWS.items():
+        confidence[key], decision_v2[key] = fit_confidence_view(bundle, cal_views[view])
+    decision_v2_test = {
+        key: score_decision_v2(bundle, confidence[key], decision_v2[key], test_views[view])
+        for key, view in VIEWS.items()
+    }
     bundle.update(out)
     bundle["decision"] = decision
+    bundle["confidence"] = confidence
+    bundle["decision_v2"] = decision_v2
     joblib.dump(bundle, BUNDLE, compress=3)
 
     for key, calibration in out.items():
@@ -193,6 +258,8 @@ def main() -> None:
     m["test_coverage"] = coverage_out
     m["decision"] = decision
     m["decision_test"] = decision_test
+    m["decision_v2"] = decision_v2
+    m["decision_v2_test"] = decision_v2_test
     m["decision_note"] = (
         "Accept/reject thresholds are fit on the calibration fold (accept: within-20% >= 80%, "
         "reject: <= 50%, each group >= 5% of rows) and screened on the test fold; defer is the rest."

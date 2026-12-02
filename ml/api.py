@@ -34,7 +34,7 @@ import pandas as pd
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-from decision import components, decide, wqs
+from decision import components, confidence_features, decide, wqs
 from estate import ESTATE_TYPES, IN_ESTATE, OUT_ESTATE
 from explain import ensemble_shap, group_shap
 import plan_ocr
@@ -463,11 +463,23 @@ def predict():
     # Three-way decision: the same view and segment fallback as the interval
     # above, applied to the estate-adjusted per-model prices and blended price.
     decision = None
+    comp = components({n: np.array([p]) for n, p in per_model.items()},
+                      np.array([price]), featured)
+    confidence = BUNDLE.get("confidence", {}).get(view_key)
+    v2 = BUNDLE.get("decision_v2", {}).get(view_key)
     thresholds = BUNDLE.get("decision", {}).get(view_key)
-    if thresholds is not None:
+    if confidence is not None and v2 is not None:
+        # Learned P(error <= 10%), thresholded per property type.
+        seg = v2.get(collateral_type, v2["__default__"])
+        p10 = float(confidence.predict_proba(confidence_features(comp, featured))[0, 1])
+        label = decide(np.array([p10]), seg["alpha"], seg["beta"])[0]
+        decision = {"label": str(label), "score": round(p10, 3),
+                    "p_within10": round(p10, 3),
+                    "accept_mdape": seg["accept_mdape"],
+                    "components": {k: round(float(v), 3) for k, v in comp.iloc[0].items()},
+                    "alpha": seg["alpha"], "beta": seg["beta"]}
+    elif thresholds is not None:
         seg = thresholds.get(collateral_type, thresholds["__default__"])
-        comp = components({n: np.array([p]) for n, p in per_model.items()},
-                          np.array([price]), featured)
         score = float(wqs(comp)[0])
         label = decide(np.array([score]), seg["alpha"], seg["beta"])[0]
         decision = {"label": str(label), "score": round(score, 3),

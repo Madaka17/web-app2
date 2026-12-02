@@ -8,16 +8,21 @@ import pandas as pd
 
 from decision import (
     ACCEPT_HIT,
+    ACCEPT_MDAPE,
     DEPTH_FULL,
+    MIN_ACCEPT_ROWS,
     MIN_SHARE,
     REJECT_HIT,
     SPREAD_FULL,
     components,
+    confidence_features,
     decide,
     fit_thresholds,
+    fit_type_threshold,
     screening,
     wqs,
 )
+from prepare_data import PROPERTY_TYPES
 
 
 def _featured(sd=0.0, band=0.0, dt=0.0, n=1) -> pd.DataFrame:
@@ -241,6 +246,20 @@ def test_score_decision_screens_global_labels_per_type(stub_prices):
             assert set(stats) == {"n", "share_pct", "MdAPE", "within_20pct"}
 
 
+def test_fit_confidence_view_thresholds_per_type_on_half_b(stub_prices):
+    # 1,200 rows: each half holds 300 per type, enough for per-type thresholds
+    cal = _cal_frame(n=1200)
+    pipe, thresholds = calibrate.fit_confidence_view(stub_prices, cal)
+    assert set(thresholds) == {"__default__", "คอนโด", "ที่ดิน"}
+    for seg in thresholds.values():
+        assert set(seg) == {"alpha", "beta", "n", "accept_share", "accept_mdape"}
+
+    report = calibrate.score_decision_v2(stub_prices, pipe, thresholds, _cal_frame(n=1200))
+    assert set(report) == set(calibrate._masks(_cal_frame(n=1200)))
+    for labels in report.values():
+        assert set(labels) <= {"accept", "defer", "reject"}
+
+
 from score_listings import body_for  # noqa: E402
 
 
@@ -274,3 +293,90 @@ def test_body_for_skips_unpriceable_rows():
     assert "bathrooms" not in body
     assert body["lat"] == 13.7
     assert body["lng"] == 100.6
+
+
+# --- per-type <=10% MdAPE thresholds and the learned P(error <= 10%) ---
+
+
+def test_accept_constants_match_spec():
+    assert ACCEPT_MDAPE == 10.0
+    assert MIN_ACCEPT_ROWS == 30
+
+
+def test_fit_type_threshold_hits_target():
+    # p uniform on [0, 1]; ape = 30 * (1 - p). The accepted rows p >= alpha have
+    # median ape 15 * (1 - alpha), which reaches 10 at alpha = 1/3, so the
+    # accepted share is 1 - 1/3 = 2/3.
+    p = np.linspace(0.0, 1.0, 1000)
+    ape = 30.0 * (1.0 - p)
+    result = fit_type_threshold(p, ape)
+
+    assert result["n"] == 1000
+    assert result["alpha"] is not None
+    accepted = p >= result["alpha"]
+    assert np.median(ape[accepted]) <= ACCEPT_MDAPE
+    assert abs(result["accept_share"] - 2 / 3) < 0.05
+    assert abs(result["accept_mdape"] - np.median(ape[accepted])) < 1e-9
+    assert result["accept_mdape"] <= ACCEPT_MDAPE
+
+
+def test_fit_type_threshold_none_when_unreachable():
+    p = np.linspace(0.0, 1.0, 200)
+    ape = np.full_like(p, 25.0)
+    result = fit_type_threshold(p, ape)
+
+    assert result["alpha"] is None
+    assert result["accept_share"] == 0.0
+    assert result["accept_mdape"] is None
+
+
+def test_fit_type_threshold_min_rows():
+    p = np.linspace(0.0, 1.0, 20)
+    ape = np.zeros(20)
+    result = fit_type_threshold(p, ape)
+    assert result["alpha"] is None
+
+
+def _confidence_frame(n=4) -> pd.DataFrame:
+    return pd.DataFrame({
+        "collateral_type": [PROPERTY_TYPES[0]] * n,
+        "knn_iqr": [0.1] * n,
+        "proj_n": [5.0] * n,
+        "knn_dist_m": [120.0] * n,
+        "comp_n": [3.0] * n,
+        "bedrooms": [2.0] * n,
+        "building_age": [-1.0] * n,
+        "project_key": [None] * n,
+        "sd_n": [30.0] * n,
+        "band_n": [30.0] * n,
+        "dt_n": [30.0] * n,
+    })
+
+
+def test_confidence_features_columns():
+    featured = _confidence_frame()
+    comp = components({"a": np.full(4, 100.0)}, np.full(4, 100.0), featured)
+    X = confidence_features(comp, featured)
+
+    expected = [
+        "agreement", "local", "size", "district",
+        "log1p(proj_n)", "knn_iqr", "log1p(knn_dist_m)", "log1p(comp_n)",
+        "n_known_facts",
+    ] + [f"collateral_{t}" for t in PROPERTY_TYPES]
+    assert list(X.columns) == expected
+    assert X.index.equals(featured.index)
+    assert X["collateral_" + PROPERTY_TYPES[0]].tolist() == [1, 1, 1, 1]
+
+
+def test_confidence_features_counts_known_facts_and_tolerates_missing_columns():
+    # bedrooms known; building_age -1 and project_key None are unknown;
+    # land_sqwa and floors are absent from the frame: 1 known fact in all.
+    featured = _confidence_frame(n=1)
+    comp = components({"a": np.full(1, 100.0)}, np.full(1, 100.0), featured)
+    X = confidence_features(comp, featured)
+    assert X["n_known_facts"].iloc[0] == 1
+
+    featured["land_sqwa"] = [50.0]
+    featured["floors"] = [np.nan]
+    X = confidence_features(comp, featured)
+    assert X["n_known_facts"].iloc[0] == 2

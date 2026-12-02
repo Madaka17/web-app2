@@ -15,12 +15,26 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+from prepare_data import PROPERTY_TYPES
 
 SPREAD_FULL = 0.30
 DEPTH_FULL = 30
 ACCEPT_HIT = 80.0
 REJECT_HIT = 50.0
 MIN_SHARE = 0.05
+# Accept target: a single price is shown only where MdAPE is at most this.
+ACCEPT_MDAPE = 10.0
+# Rows a candidate accept group needs before its MdAPE is trusted.
+MIN_ACCEPT_ROWS = 30
+
+_FACT_COLUMNS = ("bedrooms", "bathrooms", "building_age", "land_sqwa", "floors", "project_key")
+_LOG_COLUMNS = {"proj_n": "log1p(proj_n)", "knn_dist_m": "log1p(knn_dist_m)",
+                "comp_n": "log1p(comp_n)"}
 
 _DEPTH_COLUMNS = {"local": "sd_n", "size": "band_n", "district": "dt_n"}
 
@@ -43,6 +57,95 @@ def components(
     for name, column in _DEPTH_COLUMNS.items():
         out[name] = _depth(featured[column].to_numpy(dtype=float))
     return pd.DataFrame(out, index=featured.index)[["agreement", "local", "size", "district"]]
+
+
+def _known(featured: pd.DataFrame, column: str) -> np.ndarray:
+    """True where the column exists and the value is neither NaN nor -1."""
+    if column not in featured.columns:
+        return np.zeros(len(featured), dtype=bool)
+    values = featured[column]
+    return (values.notna() & (values != -1)).to_numpy()
+
+
+def _numeric(featured: pd.DataFrame, column: str) -> np.ndarray:
+    """Values as float; unknown (absent, NaN or -1) becomes 0."""
+    if column not in featured.columns:
+        return np.zeros(len(featured))
+    values = pd.to_numeric(featured[column], errors="coerce").to_numpy(dtype=float)
+    return np.where(_known(featured, column), values, 0.0)
+
+
+def confidence_features(comp: pd.DataFrame, featured: pd.DataFrame) -> pd.DataFrame:
+    """Inputs to the learned P(error <= ACCEPT_MDAPE): the four WQS components,
+    comparable depth and dispersion, how many listing facts are known, and the
+    property type as one-hot columns in PROPERTY_TYPES order."""
+    out = {
+        "agreement": comp["agreement"].to_numpy(dtype=float),
+        "local": comp["local"].to_numpy(dtype=float),
+        "size": comp["size"].to_numpy(dtype=float),
+        "district": comp["district"].to_numpy(dtype=float),
+    }
+    for column, name in _LOG_COLUMNS.items():
+        out[name] = np.log1p(np.clip(_numeric(featured, column), 0.0, None))
+    out["knn_iqr"] = _numeric(featured, "knn_iqr")
+    out["n_known_facts"] = sum(_known(featured, c).astype(float) for c in _FACT_COLUMNS)
+    types = featured["collateral_type"].to_numpy()
+    for ptype in PROPERTY_TYPES:
+        out[f"collateral_{ptype}"] = (types == ptype).astype(float)
+    ordered = ["agreement", "local", "size", "district", "log1p(proj_n)", "knn_iqr",
+               "log1p(knn_dist_m)", "log1p(comp_n)", "n_known_facts"]
+    ordered += [f"collateral_{t}" for t in PROPERTY_TYPES]
+    return pd.DataFrame(out, index=featured.index)[ordered]
+
+
+def fit_confidence(X: pd.DataFrame, ape: np.ndarray) -> Pipeline:
+    """Logistic model of P(ape <= ACCEPT_MDAPE). A one-class target (all rows
+    accurate or all inaccurate) falls back to the class prior."""
+    y = (np.asarray(ape, dtype=float) <= ACCEPT_MDAPE).astype(int)
+    if len(np.unique(y)) < 2:
+        model = DummyClassifier(strategy="prior")
+    else:
+        model = LogisticRegression(C=1.0, max_iter=1000)
+    pipe = Pipeline([("scale", StandardScaler()), ("model", model)])
+    pipe.fit(X, y)
+    return pipe
+
+
+def fit_type_threshold(p: np.ndarray, ape: np.ndarray) -> dict:
+    """Per-type accept cut on P(error <= 10%) plus the old reject cut.
+
+    alpha is the lowest candidate where rows with p >= alpha number at least
+    MIN_ACCEPT_ROWS and their MdAPE is at most ACCEPT_MDAPE. beta keeps the
+    within-20 rule of fit_thresholds, applied below alpha.
+    """
+    p = np.asarray(p, dtype=float)
+    ape = np.asarray(ape, dtype=float)
+    n = int(len(p))
+    if n == 0:
+        return {"alpha": None, "beta": None, "n": 0, "accept_share": 0.0, "accept_mdape": None}
+    candidates = np.unique(np.quantile(p, np.linspace(0.01, 0.99, 99)))
+
+    alpha = None
+    accept_share, accept_mdape = 0.0, None
+    for c in candidates:
+        mask = p >= c
+        if mask.sum() >= MIN_ACCEPT_ROWS and float(np.median(ape[mask])) <= ACCEPT_MDAPE:
+            alpha = float(c)
+            accept_share = float(mask.mean())
+            accept_mdape = float(np.median(ape[mask]))
+            break
+
+    beta = None
+    for c in candidates[::-1]:
+        if alpha is not None and not c < alpha:
+            continue
+        mask = p < c
+        if mask.mean() >= MIN_SHARE and _within20(ape, mask) <= REJECT_HIT:
+            beta = float(c)
+            break
+
+    return {"alpha": alpha, "beta": beta, "n": n,
+            "accept_share": accept_share, "accept_mdape": accept_mdape}
 
 
 def wqs(comp: pd.DataFrame) -> np.ndarray:
