@@ -76,14 +76,14 @@ The same held-out rows are scored the three ways a price can be asked for
 (`train_models.app_views`), because a listing states facts the web form does
 not know:
 
-| input | what the model gets | R² | MdAPE | within ±20% |
-|---|---|---|---|---|
-| **map click** (headline) | pin, type, size; project snapped from the pin | **0.8651** | **11.91%** | **70.9%** |
-| sub-district dropdown | type, size, sub-district - no pin | 0.7351 | 23.47% | 43.5% |
-| full listing | everything the listing states | 0.8313 | 13.81% | 64.2% |
+| input | what the model gets | rows | R² | MdAPE | within ±20% |
+|---|---|---|---|---|---|
+| **map click** (headline) | pin, type, size; project snapped from the pin | 14,924 | **0.8651** | **11.91%** | **70.9%** |
+| sub-district dropdown | type, size, sub-district - no pin | 21,408 | 0.7351 | 23.47% | 43.5% |
+| full listing | everything the listing states | 21,408 | 0.8313 | 13.81% | 64.2% |
 
-These are the test-fold figures of the current run (test fold: 14,924 rows;
-the per-view row counts were not produced by this run).
+These are the test-fold figures of the current run. The map-click view scores
+14,924 test rows; the dropdown and full-listing views score 21,408 rows each.
 
 **Data snapshot (2026-12).** Before the split, cross-site near-duplicate removal
 (`prepare_data.dedupe_near`) drops listings that are the same unit posted on
@@ -93,8 +93,10 @@ rows. Rows per part of the split: fit 141,604, validation 7,528, calibration
 10,662, test 14,924.
 
 The earlier figures (map click R² 0.873, MdAPE 11.46%, both earlier data
-snapshot) were partly helped by copies of the same listing sitting in both the
-fit and the test fold. The new figures are lower-bias, not a worse model.
+snapshot) were likely helped by copies of the same listing sitting in both the
+fit and the test fold. The dedupe above is cross-site only, so same-site
+relistings can still sit in both fit and test. The new figures are lower-bias,
+not a worse model.
 
 Earlier data snapshot, map click: R² 0.873, MdAPE 11.5%, within ±20% 72.1%
 (16,071 rows); dropdown R² 0.751, MdAPE 22.4%; full listing R² 0.836, MdAPE 13.3%.
@@ -164,13 +166,27 @@ posting date) and asks how it does on listings posted after training. (The cutof
 was 2026-07-10 in an earlier data snapshot and 2026-08-05 in the run before that.)
 
 CV rows are map-click rows only: listings without a pin are dropped. Current run
-(`cv` lines of the 2026-12 results). Per-type CV rows were not produced this run,
-so they are removed here; median ratio, COD and PRD were not produced either.
+(`ml/models/cv_metrics.json`, the `spatial` and `temporal` entries). Median ratio,
+COD and PRD were not produced by this run.
 
 | test | rows | MdAPE | within ±20% | R² | coverage |
 |---|---|---|---|---|---|
 | spatial CV, pooled | 129,375 | 19.60% | 50.8% | 0.664 | 59.5% |
 | temporal holdout | 27,985 | 15.56% | 60.2% | 0.712 | 68.5% |
+
+Per property type (`by_type` in the same file; the four types sum to the pooled
+rows):
+
+| segment | spatial rows | spatial MdAPE | spatial within ±20% | temporal rows | temporal MdAPE | temporal within ±20% |
+|---|---|---|---|---|---|---|
+| คอนโด | 88,893 | 17.42% | 55.7% | 19,562 | 13.04% | 68.1% |
+| ทาวน์เฮ้าส์ | 15,309 | 21.49% | 47.4% | 3,142 | 20.44% | 49.0% |
+| ที่ดิน | 6,713 | 51.55% | 22.3% | 693 | 33.08% | 34.5% |
+| บ้านเดี่ยว | 18,460 | 25.82% | 40.2% | 4,588 | 27.91% | 37.8% |
+
+Even condos are above 10% MdAPE on unseen sub-districts (spatial, 17.42%) and on
+later listings (temporal, 13.04%). The 9.6% accepted-condo figure in the accuracy
+target section below holds for the random split at listing pins, not for every situation.
 
 Earlier data snapshot: spatial pooled MdAPE 18.4% (coverage 60.3%), temporal
 holdout MdAPE 14.5% (coverage 70.7%).
@@ -276,15 +292,27 @@ Townhouse, land and house have no accepted rows, so all of their estimates are
 shown as ranges. Range coverage is about 80% for every type (79.4% to 80.4%).
 Dropdown view: no type is accepted.
 
+**Coverage caveat.** The 95% condo accept share is measured at listing pins, where
+a project and comparables are usually found. A click on an arbitrary spot with few
+comparables is usually not accepted. Without a pin (sub-district list only), no
+type is accepted (dropdown MdAPE about 23%). The condo bootstrap p80 on
+calibration was 9.99 against the 10.0 limit, a thin margin.
+
 ### Disclosure
 
-The test fold was scored once with the first version of the thresholds.
-Townhouses were then accepted at 16.8% share with MdAPE 12.22%, and land at 7.4%
-share with MdAPE 11.68%, both above target. Two generic fixes followed: the
-bootstrap margin, and per-type keys for every type (land had been falling back to
-the condo-dominated default). The test fold was then scored again. These fixes were
-not tuned to the test numbers, but the test fold has now been seen twice, so the
-final figures are slightly optimistic.
+The test fold was scored three times, not once:
+
+1. After retraining with the first thresholds: townhouses were accepted at 16.8%
+   share with MdAPE 12.22%, and land at 7.4% share with MdAPE 11.68%, both above
+   the 10% target.
+2. After adding the bootstrap margin: land was still accepted, because small
+   types fell back to the condo-dominated default.
+3. After giving every type its own threshold: the final figures in the table
+   above.
+
+Both design changes (the bootstrap margin, and per-type thresholds for every type)
+were prompted by what the test fold showed. They are generic rules, not tuned to
+specific numbers, but the final figures are optimistic for that reason.
 
 ### Honest summary
 
