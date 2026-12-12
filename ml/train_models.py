@@ -115,6 +115,67 @@ def type_weights(types: pd.Series, power: float) -> np.ndarray | None:
     return w / w.mean()
 
 
+def recency_weights(snapshot: pd.Series, factor: float) -> np.ndarray | None:
+    """Per-row weights that lift the newest scrape snapshot.
+
+    Rows from the newest snapshot (ISO dates sort lexically) get `factor`, the
+    rest get 1, normalised to mean 1. Returns None when factor is 1 or only one
+    snapshot is present, meaning no weighting."""
+    if factor == 1:
+        return None
+    snaps = snapshot.to_numpy()
+    if len(set(snaps)) < 2:
+        return None
+    w = np.where(snaps == snaps.max(), factor, 1.0).astype(float)
+    return w / w.mean()
+
+
+def _grid_search(val_pred: dict[str, np.ndarray], y_val: np.ndarray, metric: str,
+                 min_weight: float) -> tuple[tuple, float, tuple, float]:
+    """Walk the 0.05 weight grid. Returns (constrained best, its score,
+    unconstrained best, its score). Ties keep the first in grid order."""
+    maximise = metric == "R2"
+    sign = 1.0 if maximise else -1.0
+    best, best_score = None, -np.inf
+    unconstrained, unconstrained_score = None, -np.inf
+    grid = np.arange(0, 1.01, 0.05)
+    for wc in grid:
+        for wl in grid:
+            wx = 1 - wc - wl
+            if wx < -1e-9:
+                continue
+            wx = max(wx, 0.0)
+            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
+            score = sign * metrics(y_val, blend)[metric]
+            if score > unconstrained_score:
+                unconstrained_score, unconstrained = score, (wc, wl, wx)
+            if min(wc, wl, wx) < min_weight - 1e-9:
+                continue
+            if score > best_score:
+                best_score = score
+                best = (float(round(wc, 2)), float(round(wl, 2)), float(round(wx, 2)))
+    return best, sign * best_score, unconstrained, sign * unconstrained_score
+
+
+def pick_weights(val_pred: dict[str, np.ndarray], y_val: np.ndarray, metric: str = "R2",
+                 min_weight: float = 0.10) -> tuple[dict[str, float], float]:
+    """Blend weights for CatBoost/LightGBM/XGBoost, chosen on validation only.
+
+    metric "R2" is maximised; "MdAPE" (same definition as metrics()) is minimised.
+    Every model keeps at least min_weight. Returns (weights, score of the pick)."""
+    best, best_score, _, _ = _grid_search(val_pred, y_val, metric, min_weight)
+    return {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}, best_score
+
+
+def sample_weights(frame: pd.DataFrame) -> np.ndarray | None:
+    """Type weighting times recency weighting; None when neither is active."""
+    tw = type_weights(frame["collateral_type"], TYPE_WEIGHT_POWER)
+    rw = recency_weights(frame["snapshot"], float(os.environ.get("OPENPLOT_RECENT_WEIGHT", "1")))
+    if tw is None and rw is None:
+        return None
+    return (1.0 if tw is None else tw) * (1.0 if rw is None else rw)
+
+
 def fit_all(models: dict, X_raw: pd.DataFrame, X_cat: pd.DataFrame,
             y: np.ndarray, progress: Progress | None = None, prefix: str = "",
             sample_weight: np.ndarray | None = None) -> dict:
@@ -277,7 +338,7 @@ def main() -> None:
 
     models = build_models()
     timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress,
-                       sample_weight=type_weights(fit_frame["collateral_type"], TYPE_WEIGHT_POWER))
+                       sample_weight=sample_weights(fit_frame))
 
     # --- ensemble weights, chosen on validation only -----------------------
     progress.start("pick weights")
@@ -290,30 +351,15 @@ def main() -> None:
     # switched off is not a three-model ensemble, and the accuracy it buys is
     # within noise (printed below as the cost).
     MIN_WEIGHT = 0.10
-    best, best_r2 = None, -np.inf
-    unconstrained, unconstrained_r2 = None, -np.inf
-    grid = np.arange(0, 1.01, 0.05)
-    for wc in grid:
-        for wl in grid:
-            wx = 1 - wc - wl
-            if wx < -1e-9:
-                continue
-            wx = max(wx, 0.0)
-            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
-            # R2 on baht is the accuracy target this project is held to.
-            r2 = metrics(y_val, blend)["R2"]
-            if r2 > unconstrained_r2:
-                unconstrained_r2, unconstrained = r2, (wc, wl, wx)
-            if min(wc, wl, wx) < MIN_WEIGHT - 1e-9:
-                continue
-            if r2 > best_r2:
-                best_r2, best = r2, (float(round(wc, 2)), float(round(wl, 2)), float(round(wx, 2)))
-    weights = {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}
-    print(f"\nensemble weights (from validation, min {MIN_WEIGHT:.0%} each): {weights}")
-    print(f"  val R2 constrained   {best_r2:.4f}")
-    print(f"  val R2 unconstrained {unconstrained_r2:.4f}  "
-          f"(weights {tuple(round(float(w), 2) for w in unconstrained)})")
-    print(f"  cost of keeping all three: {unconstrained_r2 - best_r2:+.4f}")
+    metric = os.environ.get("OPENPLOT_WEIGHT_METRIC", "R2")
+    weights, best_score = pick_weights(val_pred, y_val, metric=metric, min_weight=MIN_WEIGHT)
+    _, _, unc, unc_score = _grid_search(val_pred, y_val, metric, MIN_WEIGHT)
+    print(f"\nensemble weights (from validation {metric}, min {MIN_WEIGHT:.0%} each): {weights}")
+    print(f"  val {metric} constrained   {best_score:.4f}")
+    print(f"  val {metric} unconstrained {unc_score:.4f}  "
+          f"(weights {tuple(round(float(w), 2) for w in unc)})")
+    cost = (unc_score - best_score) if metric == "R2" else (best_score - unc_score)
+    print(f"  cost of keeping all three: {cost:+.4f}")
     progress.done()
 
     # --- final scoring on the untouched test years -------------------------
@@ -378,7 +424,7 @@ def main() -> None:
     serve_models = build_models()
     fit_all(serve_models, X_all_raw, X_all_cat, y_all, progress=progress,
             prefix="refit serve: ",
-            sample_weight=type_weights(serve_frame["collateral_type"], TYPE_WEIGHT_POWER))
+            sample_weight=sample_weights(serve_frame))
 
     progress.start("write bundle")
     importance = dict(zip(FEATURES, serve_models["CatBoost"].get_feature_importance()))

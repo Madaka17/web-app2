@@ -317,7 +317,8 @@ def load_raw() -> pd.DataFrame:
             if src == "hipflat":
                 df["date_posted"] = df["date_posted"].fillna(scrape_date)
             df["sub_district"] = df["sub_district"].fillna(NO_SUBDISTRICT)
-            parts.append(df.assign(source=src).reindex(columns=cols + ["source", "land_sqwa"]))
+            parts.append(df.assign(source=src, snapshot=scrape_date)
+                         .reindex(columns=cols + ["source", "land_sqwa", "snapshot"]))
     df = pd.concat(parts, ignore_index=True)
     df = df[df["property_type"].isin(PROPERTY_TYPES)].dropna(subset=["date_posted"])
     # Coordinates outside Bangkok + ปริมณฑล are a mis-pinned map marker.
@@ -370,6 +371,8 @@ def load_raw() -> pd.DataFrame:
         "rent_like": _rent_like(df["title"]),
         # Provenance and the parsed posting date: kept for reporting, not features.
         "source": df["source"],
+        # Scrape date of the folder the row came from; drives recency weighting.
+        "snapshot": df["snapshot"],
         "posted": date[date.notna()],
         TARGET: df["price_thb"],
     })

@@ -816,3 +816,92 @@ def test_type_weight_power_default_zero():
     power 0.3 and 0.5, so the winner is power 0, which makes type_weights return None."""
     import train_models
     assert train_models.TYPE_WEIGHT_POWER == 0.0
+
+
+# --- ensemble weight pick (MdAPE option) and recency weights ----------------
+
+def _old_inline_r2_pick(val_pred, y_val, min_weight=0.10):
+    """Reference copy of the inline grid loop that main() ran before Task 3.
+    Kept as the oracle: metric="R2" must reproduce it exactly."""
+    from train_models import metrics
+    best, best_r2 = None, -np.inf
+    grid = np.arange(0, 1.01, 0.05)
+    for wc in grid:
+        for wl in grid:
+            wx = 1 - wc - wl
+            if wx < -1e-9:
+                continue
+            wx = max(wx, 0.0)
+            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
+            r2 = metrics(y_val, blend)["R2"]
+            if min(wc, wl, wx) < min_weight - 1e-9:
+                continue
+            if r2 > best_r2:
+                best_r2, best = r2, (float(round(wc, 2)), float(round(wl, 2)), float(round(wx, 2)))
+    return {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}
+
+
+def test_pick_weights_r2_matches_old():
+    from train_models import pick_weights
+    rng = np.random.default_rng(7)
+    y_val = rng.uniform(1e6, 9e6, 300)
+    val_pred = {
+        "CatBoost": y_val * rng.normal(1.0, 0.10, 300),
+        "LightGBM": y_val * rng.normal(1.05, 0.15, 300),
+        "XGBoost": y_val * rng.normal(0.95, 0.20, 300),
+    }
+    weights, _ = pick_weights(val_pred, y_val, metric="R2")
+    assert weights == _old_inline_r2_pick(val_pred, y_val)
+
+
+def test_pick_weights_mdape():
+    from train_models import pick_weights
+    rng = np.random.default_rng(3)
+    y_val = rng.uniform(1e6, 9e6, 200)
+    val_pred = {"CatBoost": y_val.copy(), "LightGBM": 1.3 * y_val, "XGBoost": 1.3 * y_val}
+    weights, _ = pick_weights(val_pred, y_val, metric="MdAPE")
+    assert weights["CatBoost"] == max(weights.values())
+    assert weights["CatBoost"] == pytest.approx(0.80)
+    assert all(w >= 0.10 - 1e-9 for w in weights.values())
+    assert pick_weights(val_pred, y_val, metric="MdAPE") == (weights, _)
+
+
+def test_recency_weights():
+    from train_models import recency_weights
+    snap = pd.Series(["2026-09-18"] * 3 + ["2026-12-12"])
+    w = recency_weights(snap, 3.0)
+    assert np.allclose(w, np.array([1, 1, 1, 3]) / 1.5)
+    assert w.mean() == pytest.approx(1.0)
+    assert recency_weights(snap, 1.0) is None
+    assert recency_weights(pd.Series(["2026-09-18"] * 4), 3.0) is None
+
+
+def test_snapshot_survives_training_frame(sample):
+    out, _ = clean(sample.assign(snapshot=["2026-09-18"] * 4 + ["2026-12-12"] * 4))
+    train, _ = split(out)
+    frame = build_training_frame(train)
+    assert "snapshot" in frame.columns
+    # build_training_frame reorders rows by fold, so compare as a multiset of
+    # (area, snapshot) pairs: each row must keep its own snapshot.
+    assert sorted(zip(frame.area_sqm, frame.snapshot)) == sorted(zip(train.area_sqm, train.snapshot))
+
+
+def test_load_raw_tags_each_folder_with_its_scrape_date(tmp_path, monkeypatch):
+    """Default folder gets SCRAPE_DATE; an OPENPLOT_EXTRA_DATA folder gets its own date."""
+    def write(directory, price):
+        directory.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([{
+            "project_name": "P", "property_type": "คอนโด", "bedrooms": 1, "bathrooms": 1,
+            "area_sqm": 40.0, "price_thb": price, "sub_district": "คลองเตย",
+            "district": "คลองเตย", "province": "กรุงเทพมหานคร",
+            "date_posted": "2026-11-01T00:00:00+00:00", "latitude": 13.7, "longitude": 100.5,
+            "built_year": 2560, "transit_m": 300, "title": "t", "description": "d",
+        }]).to_csv(directory / "baania_listings.csv", index=False)
+    default, extra = tmp_path / "default", tmp_path / "extra"
+    write(default, 3_000_000)
+    write(extra, 3_100_000)
+    monkeypatch.setattr(pdata, "DATA_DIR", default)
+    monkeypatch.setattr(pdata, "SOURCES", ("baania",))
+    monkeypatch.setattr(pdata, "EXTRA_DATA", ((extra, "2026-12-12"),))
+    raw = pdata.load_raw()
+    assert list(raw["snapshot"]) == [pdata.SCRAPE_DATE, "2026-12-12"]
