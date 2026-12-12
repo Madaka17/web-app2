@@ -1097,7 +1097,7 @@ For reference only, not comparable to the row above: the new model's full test
 set (`models_2026-12/metrics.json`, which includes December rows) gives click
 MdAPE 13.23 and Within_10Pct 39.59 on 32,678 rows. The 13.23% figure is not
 leak-controlled: December rows whose loose key matches only October fit rows
-keep their random fold, unlike the locked comparison below. The baseline's full test set
+keep their random fold, unlike the locked comparison above. The baseline's full test set
 gives click MdAPE 11.91 and Within_10Pct 43.0 on 14,924 rows. The two sets
 differ, so the 13.23 and 11.91 figures must not be compared.
 
