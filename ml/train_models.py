@@ -336,7 +336,7 @@ def main() -> None:
     })
     preds.to_csv(OUT / "test_preds.csv.gz", index=False, compression="gzip")
 
-    results ={n: {"test": metrics(y_test, p), "weight": weights[n],
+    results = {n: {"test": metrics(y_test, p), "weight": weights[n],
                    "train_seconds": round(timings[n], 1)} for n, p in test_pred.items()}
     results["Ensemble"] = {"test": metrics(y_test, ens_test), "weight": 1.0}
 
