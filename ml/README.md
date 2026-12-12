@@ -1049,7 +1049,9 @@ unchanged. Nothing here is deployed.
 
 ### What was done
 
-- October 2026 and December 2026 scrapes were merged (`OPENPLOT_EXTRA_DATA`).
+- October 2026 and December 2026 scrapes were merged. The December folder was
+  read with `OPENPLOT_EXTRA_DATA` set to the value form
+  `Data\scrape_2026-12|2026-12-12` (`<dir>|<YYYY-MM-DD>`).
 - Folds are locked to the October snapshot with `fold_lock.py`, so re-posted
   listings of held-out units cannot enter the fit.
 - Levers were chosen on validation only:
@@ -1079,6 +1081,9 @@ on new data.
 Both models are scored on the same October test rows: 14,075 rows that remain
 after the merged-data dedupe (14,924 in the baseline). A = `models_baseline_oct`
 (served-equivalent), B = `models_2026-12`. Source: `models_2026-12/compare.json`.
+The 14,075 shared rows exclude 849 of the 14,924 October test units that were
+deduped or re-posted with changed attributes in the merged data; the selection
+is identical for A and B.
 
 | Slice | Rows | MdAPE A | MdAPE B | Within_10Pct A | Within_10Pct B |
 |---|---:|---:|---:|---:|---:|
@@ -1090,15 +1095,17 @@ after the merged-data dedupe (14,924 in the baseline). A = `models_baseline_oct`
 
 For reference only, not comparable to the row above: the new model's full test
 set (`models_2026-12/metrics.json`, which includes December rows) gives click
-MdAPE 13.23 and Within_10Pct 39.59 on 32,678 rows. The baseline's full test set
+MdAPE 13.23 and Within_10Pct 39.59 on 32,678 rows. The 13.23% figure is not
+leak-controlled: December rows whose loose key matches only October fit rows
+keep their random fold, unlike the locked comparison below. The baseline's full test set
 gives click MdAPE 11.91 and Within_10Pct 43.0 on 14,924 rows. The two sets
 differ, so the 13.23 and 11.91 figures must not be compared.
 
 ### Verdict
 
 The target was: overall MdAPE below the baseline, with Within_10Pct not lower.
-It was missed. Overall MdAPE is 12.08 against 12.05, and Within_10Pct is 42.6
-against 42.7. Condos got slightly worse. Townhouses, land and houses improved.
+It was missed. Overall MdAPE is 12.08 against 12.05, and Within_10Pct is 42.61
+against 42.68. Condos got slightly worse. Townhouses, land and houses improved.
 This is reported as a miss. The test fold has been read once, so the numbers
 were not re-scored after any change.
 
