@@ -14,46 +14,57 @@ import os
 import sys
 from pathlib import Path
 
+EXTRA_DATA_MSG = "OPENPLOT_EXTRA_DATA is set; unset it so the lock uses only the October data."
+
 # Refuse before prepare_data is imported: it parses OPENPLOT_EXTRA_DATA at import time.
 if __name__ == "__main__" and os.environ.get("OPENPLOT_EXTRA_DATA"):
-    sys.exit("OPENPLOT_EXTRA_DATA is set; unset it so the lock uses only the October data.")
+    sys.exit(EXTRA_DATA_MSG)
 
 import pandas as pd  # noqa: E402
 
 from prepare_data import TARGET  # noqa: E402
 
 NA = "na"
-# Priority when a loose key matches several locked folds. 'fit' is never a
-# reason to override the base fold, so it is not in this list.
-_PRIORITY = ("test", "cal", "val")
+# Fold priority when several locked rows share a key: a non-fit fold always
+# beats 'fit', so a December re-post cannot take 'fit' from a copy that was 'test'.
+_RANK = {"test": 3, "cal": 2, "val": 1, "fit": 0}
 
 
 def _str_or_na(value) -> str:
     return NA if pd.isna(value) else str(value)
 
 
+def _num(value, digits: int | None = None) -> str:
+    """Numeric key part that reads the same whether the column is int or float:
+    whole numbers print without a decimal point (1 and 1.0 both give "1")."""
+    if pd.isna(value):
+        return NA
+    f = float(value)
+    if f.is_integer():
+        return str(int(f))
+    return str(round(f, digits)) if digits is not None else str(f)
+
+
 def exact_key(df: pd.DataFrame) -> pd.Series:
     """collateral_type|district|area (2dp)|price (int)|bedrooms."""
-    area = df["area_sqm"].map(lambda v: NA if pd.isna(v) else f"{round(v, 2)}")
     price = df[TARGET].map(lambda v: NA if pd.isna(v) else str(int(v)))
     parts = [
         df["collateral_type"].map(_str_or_na),
         df["district"].map(_str_or_na),
-        area,
+        df["area_sqm"].map(lambda v: _num(v, 2)),
         price,
-        df["bedrooms"].map(_str_or_na),
+        df["bedrooms"].map(_num),
     ]
     return parts[0].str.cat(parts[1:], sep="|")
 
 
 def loose_key(df: pd.DataFrame) -> pd.Series:
     """collateral_type|district|area (rounded)|bedrooms|project_key."""
-    area = df["area_sqm"].map(lambda v: NA if pd.isna(v) else str(int(round(v))))
     parts = [
         df["collateral_type"].map(_str_or_na),
         df["district"].map(_str_or_na),
-        area,
-        df["bedrooms"].map(_str_or_na),
+        df["area_sqm"].map(lambda v: NA if pd.isna(v) else _num(round(float(v)))),
+        df["bedrooms"].map(_num),
         df["project_key"].map(_str_or_na),
     ]
     return parts[0].str.cat(parts[1:], sep="|")
@@ -76,7 +87,11 @@ def locked_test_keys(lock: pd.DataFrame) -> set[str]:
 
 def apply_lock(df: pd.DataFrame, base_fold: pd.Series, lock: pd.DataFrame) -> pd.Series:
     """Fold per row: exact-key hit, else loose-key hit with a non-fit fold, else base."""
-    exact_map = dict(zip(lock["exact"], lock["fold"]))
+    exact_map: dict[str, str] = {}
+    for key, fold in zip(lock["exact"], lock["fold"]):
+        cur = exact_map.get(key)
+        if cur is None or _RANK.get(fold, -1) > _RANK.get(cur, -1):
+            exact_map[key] = fold
     ex = exact_key(df)
     out = pd.Series(base_fold.to_numpy(), index=df.index, dtype=object)
     hit = ex.isin(exact_map.keys())
@@ -85,10 +100,10 @@ def apply_lock(df: pd.DataFrame, base_fold: pd.Series, lock: pd.DataFrame) -> pd
     # Loose: for each loose key, the highest-priority non-fit locked fold.
     loose_fold: dict[str, str] = {}
     for key, fold in zip(lock["loose"], lock["fold"]):
-        if fold not in _PRIORITY:
+        if fold == "fit" or fold not in _RANK:
             continue
         cur = loose_fold.get(key)
-        if cur is None or _PRIORITY.index(fold) < _PRIORITY.index(cur):
+        if cur is None or _RANK[fold] > _RANK[cur]:
             loose_fold[key] = fold
     lo = loose_key(df)
     loose_hit = (~hit) & lo.isin(loose_fold.keys())
@@ -101,8 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     if os.environ.get("OPENPLOT_EXTRA_DATA"):
-        print("OPENPLOT_EXTRA_DATA is set; unset it so the lock uses only the October data.",
-              file=sys.stderr)
+        print(EXTRA_DATA_MSG, file=sys.stderr)
         return 2
     from prepare_data import assign_folds, clean, load_raw  # noqa: E402
 

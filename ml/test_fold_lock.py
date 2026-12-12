@@ -98,3 +98,36 @@ def test_main_refuses_with_extra_data_env(tmp_path: Path):
         env=env, capture_output=True, text=True, timeout=120)
     assert proc.returncode != 0
     assert "OPENPLOT_EXTRA_DATA" in (proc.stderr + proc.stdout)
+
+
+def test_duplicate_exact_key_test_first_wins():
+    locked = _lock_from([(_row(), "test"), (_row(), "fit")])
+    out = apply_lock(_frame([_row()]), pd.Series(["fit"]), locked)
+    assert list(out) == ["test"]
+
+
+def test_duplicate_exact_key_fit_first_still_test():
+    locked = _lock_from([(_row(), "fit"), (_row(), "test")])
+    out = apply_lock(_frame([_row()]), pd.Series(["fit"]), locked)
+    assert list(out) == ["test"]
+
+
+def test_whole_float_and_int_bedrooms_give_equal_keys():
+    as_float = _frame([_row(bedrooms=1.0)])
+    as_int = _frame([_row(bedrooms=1)])
+    assert exact_key(as_float).iloc[0] == exact_key(as_int).iloc[0]
+    assert loose_key(as_float).iloc[0] == loose_key(as_int).iloc[0]
+
+
+def test_split_applies_fold_lock_from_env(tmp_path: Path, monkeypatch):
+    october = _frame([_row(price=3_000_000.0)])
+    lock_path = tmp_path / "lock.csv.gz"
+    export_lock(october, pd.Series(["test"]), lock_path)
+    # Same loose unit, price 7% off: exact key misses, loose key hits 'test'.
+    rows = [dict(_row(price=3_000_000.0 * 1.07), x=1)]
+    rows += [dict(_row(district=f"D{i}", project=f"P{i}"), x=100 + i) for i in range(40)]
+    df = pd.DataFrame(rows)
+    df["year"] = pdata.TEST_YEARS[0]
+    monkeypatch.setenv("OPENPLOT_FOLD_LOCK", str(lock_path))
+    _, test = split(df)
+    assert 1 in set(test["x"])
