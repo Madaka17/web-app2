@@ -1041,3 +1041,75 @@ Reading:
   falls back to district and province statistics and is predicted worse. The
   `comp_n` and `nn_dist` features tell the model when it is in that position.
 - Hipflat listings carry no posting date and are dated at the scrape.
+
+## December 2026 snapshot (not served)
+
+An experiment on the December 2026 scrape. The served model in `models/` is
+unchanged. Nothing here is deployed.
+
+### What was done
+
+- October 2026 and December 2026 scrapes were merged (`OPENPLOT_EXTRA_DATA`).
+- Folds are locked to the October snapshot with `fold_lock.py`, so re-posted
+  listings of held-out units cannot enter the fit.
+- Levers were chosen on validation only:
+  - recency weight for December rows, grid 1 / 1.5 / 2 / 3;
+  - Optuna tuning with early stopping on validation: LightGBM 40 trials,
+    XGBoost 15, CatBoost 12;
+  - ensemble weights chosen by validation MdAPE versus R2.
+
+### Validation picks
+
+These are in `models_2026-12/tuned_params.json` (`val` block).
+
+- Recency weight, validation MdAPE: 1 → 13.156, 1.5 → 13.162, 2 → 13.214,
+  3 → 13.146. The differences are within noise, so the pick of 3 is not
+  meaningful on its own.
+- Optuna validation MdAPE: LightGBM 12.948, XGBoost 13.142, CatBoost 13.032.
+- Ensemble weights: the R2 pick (CatBoost 0.55, LightGBM 0.35, XGBoost 0.10)
+  scored 12.943; the MdAPE pick (LightGBM 0.55, CatBoost 0.30, XGBoost 0.15)
+  scored 12.879. The MdAPE pick was used.
+
+Validation is optimistic. The same validation fold was used for early
+stopping and for selection, so these figures overstate what the model will do
+on new data.
+
+### Locked-test comparison
+
+Both models are scored on the same October test rows: 14,075 rows that remain
+after the merged-data dedupe (14,924 in the baseline). A = `models_baseline_oct`
+(served-equivalent), B = `models_2026-12`. Source: `models_2026-12/compare.json`.
+
+| Slice | Rows | MdAPE A | MdAPE B | Within_10Pct A | Within_10Pct B |
+|---|---:|---:|---:|---:|---:|
+| Overall | 14,075 | 12.05 | 12.08 | 42.68 | 42.61 |
+| Condo (คอนโด) | 9,474 | 10.11 | 10.32 | 49.49 | 48.66 |
+| Townhouse (ทาวน์เฮ้าส์) | 1,580 | 17.03 | 16.03 | 30.76 | 33.42 |
+| Land (ที่ดิน) | 470 | 34.37 | 31.23 | 16.60 | 19.79 |
+| House (บ้านเดี่ยว) | 2,551 | 18.47 | 18.13 | 29.56 | 30.03 |
+
+For reference only, not comparable to the row above: the new model's full test
+set (`models_2026-12/metrics.json`, which includes December rows) gives click
+MdAPE 13.23 and Within_10Pct 39.59 on 32,678 rows. The baseline's full test set
+gives click MdAPE 11.91 and Within_10Pct 43.0 on 14,924 rows. The two sets
+differ, so the 13.23 and 11.91 figures must not be compared.
+
+### Verdict
+
+The target was: overall MdAPE below the baseline, with Within_10Pct not lower.
+It was missed. Overall MdAPE is 12.08 against 12.05, and Within_10Pct is 42.6
+against 42.7. Condos got slightly worse. Townhouses, land and houses improved.
+This is reported as a miss. The test fold has been read once, so the numbers
+were not re-scored after any change.
+
+### How to reproduce
+
+From `ml/`, in this order:
+
+```
+python fold_lock.py --out models_2026-12/fold_lock_oct.csv.gz
+run_baseline_oct.cmd
+run_tune.cmd
+run_final_2026-12.cmd
+python compare_runs.py models_baseline_oct/test_preds.csv.gz models_2026-12/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+```
