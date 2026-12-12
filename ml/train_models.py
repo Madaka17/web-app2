@@ -321,19 +321,28 @@ def app_views(rows: pd.DataFrame, ref: dict) -> dict[str, pd.DataFrame]:
 PRIMARY_VIEW = "click"
 
 
-def build_frames(df: pd.DataFrame, with_test: bool = True) -> dict:
+def build_frames(df: pd.DataFrame, with_test: bool = True,
+                 progress: Progress | None = None) -> dict:
     """Split the cleaned listings and build the fit, validation and (optionally)
     test frames. The shared path for main() and tune_experiment.
 
     With with_test=False the test view is never built; the test rows are still
-    split out but nothing downstream sees them."""
+    split out but nothing downstream sees them. `progress`, when given, reports
+    the two STEPS entries "build fit frame" and "build val/test views"."""
     train_all, test = split(df)
     # Comparables for a fit row come from the years before it; for validation
     # and test they come from every year the model was allowed to see. That is
     # what serving does, so it is what the score has to be measured under.
+    if progress is not None:
+        progress.start("build fit frame")
     fit_rows = train_all[train_all.fold == "fit"]
     fit_frame = build_training_frame(fit_rows)
     fit_ref = build_reference(fit_rows)
+    if progress is not None:
+        progress.done()
+
+    if progress is not None:
+        progress.start("build val/test views")
     out = {
         "train_all": train_all,
         "fit_frame": fit_frame,
@@ -343,6 +352,8 @@ def build_frames(df: pd.DataFrame, with_test: bool = True) -> dict:
     if with_test:
         out["test"] = test
         out["test_views"] = app_views(test, fit_ref)
+    if progress is not None:
+        progress.done()
     return out
 
 
@@ -387,11 +398,7 @@ def main() -> None:
     df, report = clean(load_raw())
     progress.done()
 
-    # build_frames covers the fit, validation and test views (STEPS keeps the
-    # "build fit frame" label that the progress watcher expects).
-    progress.start("build fit frame")
-    frames = build_frames(df)
-    progress.done(note="fit, val and test views")
+    frames = build_frames(df, progress=progress)
     train_all, test = frames["train_all"], frames["test"]
     fit_frame, fit_ref, val_frame = frames["fit_frame"], frames["fit_ref"], frames["val_frame"]
     test_views = frames["test_views"]

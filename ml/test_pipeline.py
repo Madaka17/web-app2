@@ -963,3 +963,52 @@ def test_run_settings_rejects_bad_values(env):
     from train_models import run_settings
     with pytest.raises(ValueError):
         run_settings(env)
+
+
+# --- progress reporting for the full training run ----------------------------
+
+class _RecordingProgress:
+    def __init__(self):
+        self.events = []
+
+    def start(self, step):
+        self.events.append(("start", step))
+
+    def done(self, note=""):
+        self.events.append(("done", None))
+
+
+def test_build_frames_reports_fit_and_val_test_steps():
+    """build_frames must start and finish both STEPS entries it covers, in order,
+    so main() reports every training step and train_watch sees the run finish."""
+    import train_models
+    from test_tune_experiment import _synthetic
+    rec = _RecordingProgress()
+    frames = train_models.build_frames(clean(_synthetic())[0], progress=rec)
+    assert "test_views" in frames
+    assert rec.events == [("start", "build fit frame"), ("done", None),
+                          ("start", "build val/test views"), ("done", None)]
+
+
+def test_train_watch_marks_a_full_run_done():
+    """A log written by the real Progress class for every STEPS entry, in main()
+    order, must parse as status "done" with all steps done."""
+    import importlib.util
+    import io
+    import train_models
+    from progress import Progress
+    spec = importlib.util.spec_from_file_location("train_watch", HERE / "train_watch.pyw")
+    watch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(watch)
+
+    buf = io.StringIO()
+    ticks = iter(range(10_000))
+    prog = Progress(train_models.STEPS, stream=buf, clock=lambda: float(next(ticks)))
+    for step in train_models.STEPS:
+        prog.start(step)
+        prog.done()
+    state = watch.parse_log(buf.getvalue())
+    assert state["total"] == len(train_models.STEPS) == 13
+    assert state["status"] == "done"
+    assert sorted(i for i, s in state["steps"].items() if s["status"] == "done") == list(range(1, 14))
+    assert state["steps"][3]["name"] == "build val/test views"
