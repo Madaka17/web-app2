@@ -17,6 +17,7 @@ baht.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -45,8 +46,7 @@ STEPS = [
     "refit serve: train LightGBM", "refit serve: train XGBoost", "write bundle",
 ]
 
-OUT = Path(__file__).parent / "models"
-OUT.mkdir(exist_ok=True)
+OUT = Path(os.environ.get("OPENPLOT_MODELS_DIR") or Path(__file__).parent / "models")
 
 SEED = 42
 
@@ -237,6 +237,7 @@ PRIMARY_VIEW = "click"
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
+    OUT.mkdir(parents=True, exist_ok=True)
     progress = Progress(STEPS)
 
     progress.start("load + clean")

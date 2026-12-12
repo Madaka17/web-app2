@@ -29,6 +29,7 @@ BEFORE the row being described - see build_training_frame.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -43,6 +44,14 @@ from text_facts import text_facts
 DATA_DIR = Path(__file__).parent.parent / "Data"
 SOURCES = ("dotproperty", "ddproperty", "hipflat", "baania")
 SCRAPE_DATE = "2026-09-18"
+# Extra scrape folders read after the defaults, e.g. "dir|2026-12-12;dir2|2027-01-03".
+# Later entries win ties in drop_duplicates(keep="last"). Unset -> no extra data.
+EXTRA_DATA = tuple(
+    (Path(d.strip()), date.strip())
+    for d, date in (entry.split("|", 1)
+                    for entry in os.environ.get("OPENPLOT_EXTRA_DATA", "").split(";")
+                    if entry.strip())
+)
 
 # Listing types the app prices. Shops, warehouses, hotels etc. are dropped.
 PROPERTY_TYPES = ("คอนโด", "บ้านเดี่ยว", "ทาวน์เฮ้าส์", "ที่ดิน")
@@ -294,18 +303,21 @@ def load_raw() -> pd.DataFrame:
             "sub_district", "district", "province", "date_posted", "latitude", "longitude",
             "built_year", "transit_m", "title", "description"]
     parts = []
-    for src in SOURCES:
-        df = pd.read_csv(DATA_DIR / f"{src}_listings.csv",
-                         usecols=lambda c: c in cols or c == "land_sqwa")
-        df["property_type"] = df["property_type"].replace(TYPE_ALIASES)
-        if "land_sqwa" in df:
-            # Land listings on baania give plot size in wa only (1 wa = 4 sqm).
-            land = (df["property_type"] == "ที่ดิน") & df["area_sqm"].isna()
-            df.loc[land, "area_sqm"] = df.loc[land, "land_sqwa"] * 4
-        if src == "hipflat":
-            df["date_posted"] = df["date_posted"].fillna(SCRAPE_DATE)
-        df["sub_district"] = df["sub_district"].fillna(NO_SUBDISTRICT)
-        parts.append(df.assign(source=src).reindex(columns=cols + ["source", "land_sqwa"]))
+    # Default folder first, then extra folders, so keep="last" prefers the newer copy.
+    sources = [(DATA_DIR, SCRAPE_DATE)] + list(EXTRA_DATA)
+    for directory, scrape_date in sources:
+        for src in SOURCES:
+            df = pd.read_csv(directory / f"{src}_listings.csv",
+                             usecols=lambda c: c in cols or c == "land_sqwa")
+            df["property_type"] = df["property_type"].replace(TYPE_ALIASES)
+            if "land_sqwa" in df:
+                # Land listings on baania give plot size in wa only (1 wa = 4 sqm).
+                land = (df["property_type"] == "ที่ดิน") & df["area_sqm"].isna()
+                df.loc[land, "area_sqm"] = df.loc[land, "land_sqwa"] * 4
+            if src == "hipflat":
+                df["date_posted"] = df["date_posted"].fillna(scrape_date)
+            df["sub_district"] = df["sub_district"].fillna(NO_SUBDISTRICT)
+            parts.append(df.assign(source=src).reindex(columns=cols + ["source", "land_sqwa"]))
     df = pd.concat(parts, ignore_index=True)
     df = df[df["property_type"].isin(PROPERTY_TYPES)].dropna(subset=["date_posted"])
     # Coordinates outside Bangkok + ปริมณฑล are a mis-pinned map marker.
