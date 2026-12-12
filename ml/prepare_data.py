@@ -469,6 +469,11 @@ def split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     model has never seen - which is how the app is used.
     """
     fold = assign_folds(df)
+    lock_path = os.environ.get("OPENPLOT_FOLD_LOCK")
+    if lock_path:
+        from fold_lock import apply_lock  # lazy: fold_lock imports this module
+        lock = pd.read_csv(lock_path, dtype=str, keep_default_na=False)
+        fold = apply_lock(df, fold, lock)
     test = df[fold == "test"]
     train = df[fold != "test"].assign(fold=fold[fold != "test"])
     return train.reset_index(drop=True), test.reset_index(drop=True)
