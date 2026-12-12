@@ -385,7 +385,6 @@ def main() -> None:
     progress = Progress(STEPS)
 
     settings = run_settings()
-    os.environ["OPENPLOT_RECENT_WEIGHT"] = repr(settings["recent_weight"])
     metric = settings["weight_metric"]
     overrides = settings["overrides"]
     # Validates the overrides before any data is loaded or fitted.
@@ -420,7 +419,7 @@ def main() -> None:
     X_test_cat = as_categorical(X_test_raw, categories)
 
     timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress,
-                       sample_weight=sample_weights(fit_frame))
+                       sample_weight=sample_weights(fit_frame, recent=settings["recent_weight"]))
 
     # --- ensemble weights, chosen on validation only -----------------------
     progress.start("pick weights")
@@ -505,7 +504,7 @@ def main() -> None:
     serve_models = build_models(overrides=overrides)
     fit_all(serve_models, X_all_raw, X_all_cat, y_all, progress=progress,
             prefix="refit serve: ",
-            sample_weight=sample_weights(serve_frame))
+            sample_weight=sample_weights(serve_frame, recent=settings["recent_weight"]))
 
     progress.start("write bundle")
     importance = dict(zip(FEATURES, serve_models["CatBoost"].get_feature_importance()))

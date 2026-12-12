@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import joblib
@@ -1012,3 +1013,38 @@ def test_train_watch_marks_a_full_run_done():
     assert state["status"] == "done"
     assert sorted(i for i, s in state["steps"].items() if s["status"] == "done") == list(range(1, 14))
     assert state["steps"][3]["name"] == "build val/test views"
+
+
+def test_main_does_not_write_recent_weight_to_environ(monkeypatch, tmp_path):
+    """main() passes the recency weight explicitly; it must not leave it in os.environ."""
+    import train_models as tm
+    monkeypatch.delenv("OPENPLOT_RECENT_WEIGHT", raising=False)
+    monkeypatch.setattr(tm, "OUT", tmp_path)
+
+    class _Stop(Exception):
+        pass
+
+    def _stop(*_a, **_k):
+        raise _Stop
+
+    monkeypatch.setattr(tm, "load_raw", _stop)
+    try:
+        with pytest.raises(_Stop):
+            tm.main()
+        assert "OPENPLOT_RECENT_WEIGHT" not in os.environ
+    finally:
+        os.environ.pop("OPENPLOT_RECENT_WEIGHT", None)
+
+
+def test_malformed_extra_data_entry_names_entry_and_format():
+    """An entry without '|' must fail at import with a message naming it and the format."""
+    import subprocess
+    import sys
+    here = Path(__file__).parent
+    env = dict(os.environ, OPENPLOT_EXTRA_DATA="Data/no_separator_here")
+    proc = subprocess.run([sys.executable, "-c", "import prepare_data"],
+                          cwd=str(here), env=env, capture_output=True, text=True, timeout=120)
+    assert proc.returncode != 0
+    msg = proc.stderr
+    assert "Data/no_separator_here" in msg
+    assert "<dir>|<YYYY-MM-DD>" in msg

@@ -46,12 +46,21 @@ SOURCES = ("dotproperty", "ddproperty", "hipflat", "baania")
 SCRAPE_DATE = "2026-09-18"
 # Extra scrape folders read after the defaults, e.g. "dir|2026-12-12;dir2|2027-01-03".
 # Later entries win ties in drop_duplicates(keep="last"). Unset -> no extra data.
-EXTRA_DATA = tuple(
-    (Path(d.strip()), date.strip())
-    for d, date in (entry.split("|", 1)
-                    for entry in os.environ.get("OPENPLOT_EXTRA_DATA", "").split(";")
-                    if entry.strip())
-)
+def _parse_extra_data(raw: str) -> tuple:
+    out = []
+    for entry in raw.split(";"):
+        if not entry.strip():
+            continue
+        dir_part, sep, date_part = entry.partition("|")
+        if not sep or not dir_part.strip() or not date_part.strip():
+            raise ValueError(
+                f"OPENPLOT_EXTRA_DATA entry {entry.strip()!r} is malformed; "
+                "expected <dir>|<YYYY-MM-DD> (separate entries with ';')")
+        out.append((Path(dir_part.strip()), date_part.strip()))
+    return tuple(out)
+
+
+EXTRA_DATA = _parse_extra_data(os.environ.get("OPENPLOT_EXTRA_DATA", ""))
 
 # Listing types the app prices. Shops, warehouses, hotels etc. are dropped.
 PROPERTY_TYPES = ("คอนโด", "บ้านเดี่ยว", "ทาวน์เฮ้าส์", "ที่ดิน")
