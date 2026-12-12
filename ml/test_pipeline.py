@@ -905,3 +905,61 @@ def test_load_raw_tags_each_folder_with_its_scrape_date(tmp_path, monkeypatch):
     monkeypatch.setattr(pdata, "EXTRA_DATA", ((extra, "2026-12-12"),))
     raw = pdata.load_raw()
     assert list(raw["snapshot"]) == [pdata.SCRAPE_DATE, "2026-12-12"]
+
+
+# --- tuned params: per-model overrides and run settings ----------------------
+
+def test_build_models_overrides():
+    from train_models import build_models
+    base = build_models()
+    tuned = build_models(overrides={"LightGBM": {"num_leaves": 63}})
+    assert tuned["LightGBM"].get_params()["num_leaves"] == 63
+    assert tuned["LightGBM"].get_params()["learning_rate"] == base["LightGBM"].get_params()["learning_rate"]
+    assert tuned["CatBoost"].get_params() == base["CatBoost"].get_params()
+    assert tuned["XGBoost"].get_params() == base["XGBoost"].get_params()
+    with pytest.raises(ValueError) as err:
+        build_models(overrides={"LightGBM": {"bogus": 1}})
+    assert "LightGBM" in str(err.value) and "bogus" in str(err.value)
+    with pytest.raises(ValueError, match="Ridge"):
+        build_models(overrides={"Ridge": {"alpha": 1.0}})
+
+
+def test_build_models_accepts_catboost_tuned_keys():
+    from train_models import build_models
+    m = build_models(overrides={"CatBoost": {"random_strength": 1.5, "bagging_temperature": 0.3}})
+    assert m["CatBoost"].get_params()["random_strength"] == 1.5
+
+
+def test_run_settings_reads_params_file(tmp_path):
+    from train_models import run_settings
+    p = tmp_path / "params.json"
+    p.write_text(json.dumps({"recent_weight": 2.0, "weight_metric": "MdAPE",
+                             "overrides": {"LightGBM": {"num_leaves": 63}}}), encoding="utf-8")
+    assert run_settings({"OPENPLOT_PARAMS": str(p)}) == {
+        "recent_weight": 2.0, "weight_metric": "MdAPE", "overrides": {"LightGBM": {"num_leaves": 63}}}
+
+
+def test_run_settings_defaults_without_env():
+    from train_models import run_settings
+    assert run_settings({}) == {"recent_weight": 1.0, "weight_metric": "R2", "overrides": {}}
+
+
+def test_run_settings_explicit_env_wins_over_params_file(tmp_path):
+    from train_models import run_settings
+    p = tmp_path / "params.json"
+    p.write_text(json.dumps({"recent_weight": 2.0, "weight_metric": "MdAPE"}), encoding="utf-8")
+    env = {"OPENPLOT_PARAMS": str(p), "OPENPLOT_RECENT_WEIGHT": "1.5", "OPENPLOT_WEIGHT_METRIC": "R2"}
+    s = run_settings(env)
+    assert s["recent_weight"] == 1.5 and s["weight_metric"] == "R2"
+
+
+@pytest.mark.parametrize("env", [
+    {"OPENPLOT_WEIGHT_METRIC": "RMSE"},
+    {"OPENPLOT_RECENT_WEIGHT": "0"},
+    {"OPENPLOT_RECENT_WEIGHT": "-2"},
+    {"OPENPLOT_RECENT_WEIGHT": "abc"},
+])
+def test_run_settings_rejects_bad_values(env):
+    from train_models import run_settings
+    with pytest.raises(ValueError):
+        run_settings(env)

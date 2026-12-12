@@ -16,6 +16,7 @@ baht.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import sys
@@ -81,7 +82,28 @@ def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     }
 
 
-def build_models(iterations: int = 2000) -> dict:
+def _accepts(model, key: str) -> bool:
+    """A key is valid if it is a current parameter or an explicit constructor
+    argument. CatBoost only reports parameters that were set, so the signature
+    is checked too; LightGBM takes **kwargs, so its unknown keys stay rejected."""
+    return key in model.get_params() or key in inspect.signature(type(model).__init__).parameters
+
+
+def build_models(iterations: int = 2000, overrides: dict[str, dict] | None = None) -> dict:
+    """The three ensemble members. `overrides` maps a model name to constructor
+    kwargs that replace its defaults; models not named keep their defaults."""
+    models = _default_models(iterations)
+    for name, kw in (overrides or {}).items():
+        if name not in models:
+            raise ValueError(f"unknown model {name!r} in overrides (expected one of {', '.join(models)})")
+        for key in kw:
+            if not _accepts(models[name], key):
+                raise ValueError(f"{name}: unknown parameter {key!r}")
+        models[name].set_params(**kw)
+    return models
+
+
+def _default_models(iterations: int) -> dict:
     return {
         "CatBoost": CatBoostRegressor(
             iterations=iterations, learning_rate=0.04, depth=10, l2_leaf_reg=3.0,
@@ -167,10 +189,13 @@ def pick_weights(val_pred: dict[str, np.ndarray], y_val: np.ndarray, metric: str
     return {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}, best_score
 
 
-def sample_weights(frame: pd.DataFrame) -> np.ndarray | None:
-    """Type weighting times recency weighting; None when neither is active."""
+def sample_weights(frame: pd.DataFrame, recent: float | None = None) -> np.ndarray | None:
+    """Type weighting times recency weighting; None when neither is active.
+    `recent` overrides OPENPLOT_RECENT_WEIGHT when given."""
     tw = type_weights(frame["collateral_type"], TYPE_WEIGHT_POWER)
-    rw = recency_weights(frame["snapshot"], float(os.environ.get("OPENPLOT_RECENT_WEIGHT", "1")))
+    if recent is None:
+        recent = float(os.environ.get("OPENPLOT_RECENT_WEIGHT", "1"))
+    rw = recency_weights(frame["snapshot"], recent)
     if tw is None and rw is None:
         return None
     return (1.0 if tw is None else tw) * (1.0 if rw is None else rw)
@@ -296,30 +321,81 @@ def app_views(rows: pd.DataFrame, ref: dict) -> dict[str, pd.DataFrame]:
 PRIMARY_VIEW = "click"
 
 
+def build_frames(df: pd.DataFrame, with_test: bool = True) -> dict:
+    """Split the cleaned listings and build the fit, validation and (optionally)
+    test frames. The shared path for main() and tune_experiment.
+
+    With with_test=False the test view is never built; the test rows are still
+    split out but nothing downstream sees them."""
+    train_all, test = split(df)
+    # Comparables for a fit row come from the years before it; for validation
+    # and test they come from every year the model was allowed to see. That is
+    # what serving does, so it is what the score has to be measured under.
+    fit_rows = train_all[train_all.fold == "fit"]
+    fit_frame = build_training_frame(fit_rows)
+    fit_ref = build_reference(fit_rows)
+    out = {
+        "train_all": train_all,
+        "fit_frame": fit_frame,
+        "fit_ref": fit_ref,
+        "val_frame": app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW],
+    }
+    if with_test:
+        out["test"] = test
+        out["test_views"] = app_views(test, fit_ref)
+    return out
+
+
+def run_settings(environ=None) -> dict:
+    """Run-time settings for main(). OPENPLOT_PARAMS (JSON path) supplies defaults
+    for recent_weight, weight_metric and overrides; an explicitly set
+    OPENPLOT_RECENT_WEIGHT / OPENPLOT_WEIGHT_METRIC wins over the file."""
+    env = os.environ if environ is None else environ
+    params: dict = {}
+    if env.get("OPENPLOT_PARAMS"):
+        params = json.loads(Path(env["OPENPLOT_PARAMS"]).read_text(encoding="utf-8"))
+    raw_recent = env.get("OPENPLOT_RECENT_WEIGHT") or params.get("recent_weight", 1.0)
+    try:
+        recent = float(raw_recent)
+    except (TypeError, ValueError):
+        recent = float("nan")
+    if not recent > 0:
+        raise ValueError(f"recent weight must be a number > 0, got {raw_recent!r}")
+    metric = env.get("OPENPLOT_WEIGHT_METRIC") or params.get("weight_metric", "R2")
+    if metric not in ("R2", "MdAPE"):
+        raise ValueError(f'OPENPLOT_WEIGHT_METRIC must be "R2" or "MdAPE", got {metric!r}')
+    return {"recent_weight": recent, "weight_metric": metric,
+            "overrides": params.get("overrides") or {}}
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     OUT.mkdir(parents=True, exist_ok=True)
     progress = Progress(STEPS)
 
+    settings = run_settings()
+    os.environ["OPENPLOT_RECENT_WEIGHT"] = repr(settings["recent_weight"])
+    metric = settings["weight_metric"]
+    overrides = settings["overrides"]
+    # Validates the overrides before any data is loaded or fitted.
+    models = build_models(overrides=overrides)
+    if overrides or settings["recent_weight"] != 1.0 or metric != "R2":
+        print(f"tuned settings: recent_weight {settings['recent_weight']:g}, "
+              f"weight_metric {metric}, overrides for {', '.join(overrides) or 'none'}")
+
     progress.start("load + clean")
     df, report = clean(load_raw())
-    train_all, test = split(df)
     progress.done()
 
-    # Comparables for a fit row come from the years before it; for validation
-    # and test they come from every year the model was allowed to see. That is
-    # what serving does, so it is what the score has to be measured under.
+    # build_frames covers the fit, validation and test views (STEPS keeps the
+    # "build fit frame" label that the progress watcher expects).
     progress.start("build fit frame")
-    fit_rows = train_all[train_all.fold == "fit"]
-    fit_frame = build_training_frame(fit_rows)
-    fit_ref = build_reference(fit_rows)
-    progress.done()
-
-    progress.start("build val/test views")
-    val_frame = app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW]
-    test_views = app_views(test, fit_ref)
+    frames = build_frames(df)
+    progress.done(note="fit, val and test views")
+    train_all, test = frames["train_all"], frames["test"]
+    fit_frame, fit_ref, val_frame = frames["fit_frame"], frames["fit_ref"], frames["val_frame"]
+    test_views = frames["test_views"]
     test_frame = test_views[PRIMARY_VIEW]
-    progress.done()
 
     print(f"fit {len(fit_frame):,} | val {len(val_frame):,} | test {len(test_frame):,}")
     print(f"exact comparable present: fit {(fit_frame.comp_n > 0).mean():.1%}  "
@@ -336,7 +412,6 @@ def main() -> None:
     X_val_cat = as_categorical(X_val_raw, categories)
     X_test_cat = as_categorical(X_test_raw, categories)
 
-    models = build_models()
     timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress,
                        sample_weight=sample_weights(fit_frame))
 
@@ -351,7 +426,6 @@ def main() -> None:
     # switched off is not a three-model ensemble, and the accuracy it buys is
     # within noise (printed below as the cost).
     MIN_WEIGHT = 0.10
-    metric = os.environ.get("OPENPLOT_WEIGHT_METRIC", "R2")
     weights, best_score = pick_weights(val_pred, y_val, metric=metric, min_weight=MIN_WEIGHT)
     _, _, unc, unc_score = _grid_search(val_pred, y_val, metric, MIN_WEIGHT)
     print(f"\nensemble weights (from validation {metric}, min {MIN_WEIGHT:.0%} each): {weights}")
@@ -421,7 +495,7 @@ def main() -> None:
     X_all_raw = serve_frame[FEATURES]
     X_all_cat = as_categorical(X_all_raw, categories)
     progress.done()
-    serve_models = build_models()
+    serve_models = build_models(overrides=overrides)
     fit_all(serve_models, X_all_raw, X_all_cat, y_all, progress=progress,
             prefix="refit serve: ",
             sample_weight=sample_weights(serve_frame))
