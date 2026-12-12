@@ -323,7 +323,20 @@ def main() -> None:
     test_pred = predict_prices(models, X_test_raw, X_test_cat, test_area)
     ens_test = sum(weights[n] * p for n, p in test_pred.items())
 
-    results = {n: {"test": metrics(y_test, p), "weight": weights[n],
+    # Keyed predictions for compare_runs. The key comes from the original test
+    # rows, not test_frame: form_view blanks bedrooms, which exact_key needs.
+    # add_features keeps the index and split resets it, so reindex lines up.
+    from fold_lock import exact_key  # lazy: fold_lock imports prepare_data
+    preds = pd.DataFrame({
+        "exact": exact_key(test).reindex(test_frame.index).to_numpy(),
+        "collateral_type": test_frame["collateral_type"].to_numpy(),
+        "actual": y_test,
+        "ensemble": ens_test,
+        **{n: p for n, p in test_pred.items()},
+    })
+    preds.to_csv(OUT / "test_preds.csv.gz", index=False, compression="gzip")
+
+    results ={n: {"test": metrics(y_test, p), "weight": weights[n],
                    "train_seconds": round(timings[n], 1)} for n, p in test_pred.items()}
     results["Ensemble"] = {"test": metrics(y_test, ens_test), "weight": 1.0}
 
