@@ -25,41 +25,52 @@ def same_site_reposts(fit: pd.DataFrame, price_tol: float = 0.03) -> pd.Series:
     """True for fit rows that repeat a listing from the same source.
 
     Walks the same price-clustering as prepare_data.dedupe_near, but inside one source only.
-    The latest posting of each cluster is kept (ties go to the last row).
+    Rows are sorted once by (group, price); one flat pass then opens a new cluster when the
+    group changes, the price leaves the cluster's first price by more than price_tol, or the
+    project keys contradict. The latest posting of each cluster is kept (ties go to the last row).
     """
     drop = np.zeros(len(fit), dtype=bool)
-    posted = pd.to_datetime(fit["posted"], utc=True, errors="coerce")
     usable = fit[["collateral_type", "district", "area_sqm"]].notna().all(axis=1).to_numpy()
+    rows = np.flatnonzero(usable)
+    if len(rows) == 0:
+        return pd.Series(drop, index=fit.index)
+    sub = fit.iloc[rows]
     frame = pd.DataFrame({
-        "t": fit["collateral_type"].to_numpy(),
-        "d": fit["district"].to_numpy(),
-        "a": fit["area_sqm"].round().to_numpy(),
-        "b": fit["bedrooms"].to_numpy(),
-        "s": fit["source"].to_numpy(),
-        "p": fit[TARGET].to_numpy(dtype=float),
-        "k": fit["project_key"].to_numpy(),
-        "posted": posted.fillna(pd.Timestamp(0, tz="UTC")).to_numpy(),
-        "pos": np.arange(len(fit)),
-    })[usable]
-    for _, grp in frame.groupby(["t", "d", "a", "b", "s"], dropna=False, sort=False):
-        clusters: list[list] = []
-        cur: list = []
-        anchor = np.nan
-        cluster_key = None
-        for row in grp.sort_values("p", kind="stable").itertuples(index=False):
-            if cur and row.p <= anchor * (1 + price_tol) and _same_project(row.k, cluster_key):
-                cur.append(row)
-                if pd.isna(cluster_key):
-                    cluster_key = row.k
-            else:
-                if cur:
-                    clusters.append(cur)
-                cur, anchor, cluster_key = [row], row.p, row.k
-        if cur:
-            clusters.append(cur)
-        for members in clusters:
-            keeper = max(members, key=lambda r: (r.posted, r.pos))
-            drop[[r.pos for r in members if r.pos != keeper.pos]] = True
+        "t": sub["collateral_type"].to_numpy(),
+        "d": sub["district"].to_numpy(),
+        "a": sub["area_sqm"].round().to_numpy(),
+        "b": sub["bedrooms"].to_numpy(),
+        "s": sub["source"].to_numpy(),
+    })
+    gid = frame.groupby(["t", "d", "a", "b", "s"], dropna=False, sort=False).ngroup().to_numpy()
+    price = sub[TARGET].to_numpy(dtype=float)
+    key = sub["project_key"].to_numpy(dtype=object)
+    posted = pd.to_datetime(sub["posted"], utc=True, errors="coerce").fillna(
+        pd.Timestamp(0, tz="UTC")).astype("int64").to_numpy()
+
+    order = np.lexsort((price, gid))
+    g_s, p_s, k_s = gid[order], price[order], key[order]
+    cid = np.empty(len(order), dtype=int)
+    cluster = -1
+    anchor = np.nan
+    cluster_key = None
+    for i in range(len(order)):
+        joins = (i > 0 and g_s[i] == g_s[i - 1] and p_s[i] <= anchor * (1 + price_tol)
+                 and _same_project(k_s[i], cluster_key))
+        if joins:
+            if pd.isna(cluster_key):
+                cluster_key = k_s[i]
+        else:
+            cluster += 1
+            anchor, cluster_key = p_s[i], k_s[i]
+        cid[i] = cluster
+
+    orig = rows[order]
+    by_cluster = np.lexsort((orig, posted[order], cid))
+    last = np.r_[cid[by_cluster][1:] != cid[by_cluster][:-1], True]
+    keepers = orig[by_cluster][last]
+    drop[orig] = True
+    drop[keepers] = False
     return pd.Series(drop, index=fit.index)
 
 
@@ -71,23 +82,37 @@ def heldout_copies(fit: pd.DataFrame, heldout: pd.DataFrame, price_tol: float = 
     f = fit[["collateral_type", "district", "bedrooms", "project_key", TARGET]].assign(
         _a=fit["area_sqm"].round().to_numpy(), _pos=np.arange(len(fit)))
     h = heldout[["collateral_type", "district", "bedrooms", "project_key", TARGET]].assign(
-        _a=heldout["area_sqm"].round().to_numpy())
+        _a=heldout["area_sqm"].round().to_numpy()).drop_duplicates()
     m = f.merge(h, on=keys, suffixes=("", "_h"))
-    ok = np.array([_same_project(a, b) for a, b in zip(m["project_key"], m["project_key_h"])],
-                  dtype=bool)
-    ok &= ((m[TARGET] - m[f"{TARGET}_h"]).abs() <= price_tol * m[f"{TARGET}_h"]).to_numpy()
+    m = m[(m[TARGET] - m[f"{TARGET}_h"]).abs() <= price_tol * m[f"{TARGET}_h"]]
+    a, b = m["project_key"], m["project_key_h"]
+    m = m[a.isna() | b.isna() | (a == b)]
     drop = np.zeros(len(fit), dtype=bool)
-    drop[m.loc[ok, "_pos"].to_numpy(dtype=int)] = True
+    drop[m["_pos"].to_numpy(dtype=int)] = True
     return pd.Series(drop, index=fit.index)
 
 
 def _loo_median(values: np.ndarray, min_rows: int) -> np.ndarray:
-    out = np.full(len(values), np.nan)
-    if len(values) - 1 < min_rows:
-        return out
-    for i in range(len(values)):
-        out[i] = np.median(np.delete(values, i))
-    return out
+    """Median of all other values, for every element, from one sort.
+
+    Removing the element at sorted position r shifts every later sorted index up by one,
+    so the middle element(s) of the remaining m values are read from s by that offset.
+    """
+    v = np.asarray(values, dtype=float)
+    n = len(v)
+    m = n - 1
+    if m < 1 or m < min_rows:
+        return np.full(n, np.nan)
+    order = np.argsort(v, kind="stable")
+    s = v[order]
+    r = np.empty(n, dtype=int)
+    r[order] = np.arange(n)
+    if m % 2 == 1:
+        j = (m - 1) // 2
+        return s[j + (j >= r)]
+    j1 = m // 2 - 1
+    j2 = m // 2
+    return (s[j1 + (j1 >= r)] + s[j2 + (j2 >= r)]) / 2.0
 
 
 def reference_log_ppsqm(fit: pd.DataFrame, min_rows: int = 5, k_nn: int = 15) -> pd.Series:
@@ -101,10 +126,12 @@ def reference_log_ppsqm(fit: pd.DataFrame, min_rows: int = 5, k_nn: int = 15) ->
     ref = np.full(len(fit), np.nan)
     types = fit["collateral_type"].to_numpy()
 
-    proj = fit["project_key"].notna().to_numpy()
-    for _, idx in fit[proj].groupby(["project_key", "collateral_type"]).indices.items():
-        pos = np.flatnonzero(proj)[idx]
-        ref[pos] = _loo_median(lp[pos], min_rows)
+    proj_pos = np.flatnonzero(fit["project_key"].notna().to_numpy())
+    if len(proj_pos):
+        g = pd.DataFrame({"k": fit["project_key"].to_numpy()[proj_pos],
+                          "t": types[proj_pos], "lp": lp[proj_pos]})
+        ref[proj_pos] = g.groupby(["k", "t"])["lp"].transform(
+            lambda s: _loo_median(s.to_numpy(), min_rows)).to_numpy()
     filled = ~np.isnan(ref)
 
     lat = fit["latitude"].to_numpy(dtype=float)
@@ -121,19 +148,23 @@ def reference_log_ppsqm(fit: pd.DataFrame, min_rows: int = 5, k_nn: int = 15) ->
             continue
         k = min(k_nn + 1, len(tree_pos))
         _, ind = tree.query(np.radians(np.column_stack([lat[want], lon[want]])), k=k)
-        for row, i_want in enumerate(want):
-            self_at = int(np.flatnonzero(tree_pos == i_want)[0])
-            neigh = [j for j in ind[row] if j != self_at][:k_nn]
-            if neigh:
-                ref[i_want] = np.median(lp[tree_pos[neigh]])
+        self_at = np.searchsorted(tree_pos, want)
+        is_self = ind == self_at[:, None]
+        drop_col = is_self | ~is_self.any(axis=1, keepdims=True) & (np.arange(k) == k - 1)
+        neigh = ind[~drop_col].reshape(len(want), k - 1)[:, :k_nn]
+        ref[want] = np.median(lp[tree_pos[neigh]], axis=1)
     filled = ~np.isnan(ref)
 
-    sub = fit["sub_district"].notna().to_numpy()
-    for _, idx in fit[sub].groupby(["sub_district", "collateral_type"]).indices.items():
-        pos = np.flatnonzero(sub)[idx]
-        loo = _loo_median(lp[pos], min_rows)
-        take = ~filled[pos]
-        ref[pos[take]] = loo[take]
+    sub_pos = np.flatnonzero(fit["sub_district"].notna().to_numpy())
+    if len(sub_pos):
+        g = pd.DataFrame({"d": fit["sub_district"].to_numpy()[sub_pos], "t": types[sub_pos],
+                          "lp": lp[sub_pos], "need": np.isnan(ref[sub_pos])})
+        g = g[g.groupby(["d", "t"])["need"].transform("any")]
+        if len(g):
+            g["loo"] = g.groupby(["d", "t"])["lp"].transform(
+                lambda s: _loo_median(s.to_numpy(), min_rows))
+            hit = g.index[g["need"].to_numpy()]
+            ref[sub_pos[hit]] = g.loc[g["need"], "loo"].to_numpy()
 
     return pd.Series(ref, index=fit.index)
 

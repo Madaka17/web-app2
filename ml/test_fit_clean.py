@@ -4,7 +4,14 @@ import numpy as np
 import pytest
 import pandas as pd
 
-from fit_clean import fit_keep_mask, heldout_copies, price_flags, reference_log_ppsqm, same_site_reposts
+from fit_clean import (
+    _loo_median,
+    fit_keep_mask,
+    heldout_copies,
+    price_flags,
+    reference_log_ppsqm,
+    same_site_reposts,
+)
 
 
 def _rows(ppsqm, *, posted=None, source="ddproperty", project=None, ctype="คอนโด",
@@ -125,3 +132,49 @@ def test_mask_never_touches_heldout():
         "same_site_repost", "heldout_copy", "price_x10", "area_unit_x4", "outlier"))
     assert report["fit_in"] - drops == report["fit_out"]
     assert keep[train_all["fold"] == "fit"].sum() == report["fit_out"]
+
+
+def _haversine_km(lat1, lon1, lat2, lon2):
+    lat1, lon1, lat2, lon2 = map(np.radians, (lat1, lon1, lat2, lon2))
+    a = np.sin((lat2 - lat1) / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371.0 * np.arcsin(np.sqrt(a))
+
+
+def test_knn_reference_pinned():
+    rng = np.random.default_rng(7)
+    n = 20
+    lat = rng.uniform(13.6, 14.1, n)
+    lon = rng.uniform(100.4, 100.8, n)
+    ppsqm = 100_000 * (1 + 0.01 * np.arange(n))
+    ppsqm[0] = 1_000_000  # the x10 row
+    fit = _rows(list(ppsqm))
+    fit["latitude"] = lat
+    fit["longitude"] = lon
+
+    ref = reference_log_ppsqm(fit)
+
+    dist = _haversine_km(lat[0], lon[0], lat[1:], lon[1:])
+    nearest = 1 + np.argsort(dist)[:15]
+    expected = np.median(np.log(ppsqm[nearest]))
+    assert ref.iloc[0] == pytest.approx(expected)
+    assert price_flags(fit, k=2.5).iloc[0] == "price_x10"
+
+
+def test_loo_median_matches_naive():
+    rng = np.random.default_rng(11)
+
+    def naive(v, min_rows):
+        out = np.full(len(v), np.nan)
+        if len(v) - 1 < min_rows:
+            return out
+        for i in range(len(v)):
+            out[i] = np.median(np.delete(v, i))
+        return out
+
+    for size in [1, 2, 3, 4, 5, 6, 7, 10, 11, 40, 41]:
+        values = rng.integers(0, 5, size).astype(float)  # heavy ties
+        got = _loo_median(values, min_rows=1)
+        np.testing.assert_allclose(got, naive(values, 1), equal_nan=True)
+    values = rng.normal(size=13)
+    np.testing.assert_allclose(_loo_median(values, min_rows=5), naive(values, 5), equal_nan=True)
+
