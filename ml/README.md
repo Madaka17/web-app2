@@ -1342,13 +1342,25 @@ land 31.23 against 30.30, and house 18.28 against 18.40.
 
 The target was overall MdAPE below 12.05% with condo no worse than 10.11%. Overall
 is 12.04%, which is below the target but only by noise. Condo is 10.20%, so the
-target is **missed** on condo. On the same data, road features improve the
-December model overall (12.27 to 12.18) and for land (31.23 to 30.30), and condo
-improves too (10.37 to 10.29). The condo gap to the October baseline was already
-there in the December model, so it comes from the December data, not from the
-roads. Land and townhouse are small samples (470 and 1,580 rows), so their gains
-are uncertain. The test fold had been read in earlier experiments, so all these
-figures are slightly optimistic.
+target is **missed** on condo.
+
+Most of the gap to the October baseline comes from the December model, which has
+new data and new tuning, not from the roads. On the same 14,075 locked rows
+(`models_2026-12/compare.json` and the table above), the result is:
+
+| type | October | December | December + roads |
+|---|---:|---:|---:|
+| condo | 10.11 | 10.32 | 10.20 |
+| townhouse | 17.03 | 16.03 | 16.04 |
+| land | 34.37 | 31.23 | 30.30 |
+
+So the December model already loses 0.21 points on condo, and the roads recover
+about 0.12 of it. The roads' own gain on land is about 0.9 points, not the 4.1 in
+the table above. On the 14,910-row comparison against December, the roads help
+overall (12.27 to 12.18) and land (31.23 to 30.30). Condo is about flat (10.37 to
+10.29), townhouse is unchanged, and house is slightly worse (18.28 to 18.40). Land
+and townhouse are small samples (470 and 1,580 rows). The test fold had been read
+in earlier experiments, so all these figures are slightly optimistic.
 
 A possible next step is to keep the October model for condos and use this model
 for the other types. It was chosen after looking at test figures, so it would have
@@ -1356,7 +1368,12 @@ to be measured on a fresh scrape before it is trusted.
 
 Serving is not wired. `api.py` would need `OPENPLOT_ROADS` set and the index file
 shipped with the bundle. Without them, a roads bundle fails with a `KeyError` on
-the missing columns.
+the missing columns. The reverse is also a hazard: do not set `OPENPLOT_ROADS` when serving a bundle
+trained without roads, because it changes `FEATURES` at import.
+
+Known gaps: the `add_features` call site of the road features has no end-to-end
+test (a typo there would crash the first sweep stage), and `run_roads_sweep.cmd`
+does not blank `OPENPLOT_FIT_DENOISE` (harmless, the sweep passes no denoise).
 
 ### How to reproduce
 
