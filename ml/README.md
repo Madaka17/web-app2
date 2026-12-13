@@ -1222,3 +1222,58 @@ python compare_runs.py models_2026-12/test_preds.csv.gz models_cleaning/test_pre
 
 `compare_runs.py` writes `compare.json` next to the second file. After each
 command it was renamed by hand to `compare_vs_oct.json` and `compare_vs_dec.json`.
+
+## Fit-label denoising (not served)
+
+A follow-up to the cleaning experiment above. Copies of one unit were kept
+instead of dropped. The price used for training was replaced by the price of
+the unit's copy cluster. The served model is unchanged and nothing is deployed.
+Results are in `models_denoise/`.
+
+### What was done
+
+`fit_clean.unit_clusters` groups fit rows from any site by type, district,
+rounded area and bedrooms. Inside a group the prices are walked in ascending
+order, and a row joins the open cluster while its price is within `price_tol`
+of the cluster's first price and the project keys do not contradict.
+`fit_clean.apply_denoise` then rewrites the price of fit rows only:
+
+- `median`: the cluster's median price;
+- `latest`: the price of the latest posting, so an October-to-December price
+  cut wins.
+
+Single rows keep their price. No row is dropped. Validation, calibration and
+test prices stay the raw asking price. The switch is `OPENPLOT_FIT_DENOISE`
+(`<how>:<tol>`, for example `median:0.05`). Model settings are the December ones.
+
+### Validation sweep
+
+Source: `models_denoise/sweep_denoise.json`. Validation MdAPE in %, click view,
+182,686 fit rows in every run. The no-cleaning row is from
+`models_cleaning/sweep.json` (same code path and settings).
+
+| variant | rows in copy clusters | clusters | median price change | overall | condo | townhouse | land | house |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| no denoising | – | – | – | **12.879** | 10.87 | 15.75 | 30.29 | 18.90 |
+| median, 5% | 62,832 | 25,597 | 1.00% | 12.949 | 10.99 | 15.84 | 29.70 | 19.07 |
+| median, 10% | 78,615 | 30,236 | 1.55% | 12.967 | 10.94 | 15.88 | 30.16 | 18.91 |
+| median, 20% | 91,009 | 32,920 | 2.17% | 13.013 | 10.99 | 16.66 | 29.75 | 18.98 |
+| latest, 10% | 78,615 | 30,236 | 0.89% | 12.976 | 10.94 | 16.13 | 30.56 | 18.94 |
+
+### Verdict
+
+No variant beat the no-denoising baseline on validation. Overall MdAPE rose as
+the clusters got wider (12.949, 12.967, 13.013). Following the rule agreed
+before the run, the test set was **not** scored and no final model was trained.
+
+Copies of one unit were already close in price: the median change to a
+clustered row's price was 1 to 2%. Averaging them therefore removes little
+noise. A possible explanation for the small loss, not tested, is that the
+models already average copies through the project and nearest-neighbour
+comparables, and the smoothing removes real differences between similar units
+(floor, view, condition) that the comparables were using.
+
+### How to reproduce
+
+From `ml/`: `run_denoise_sweep.cmd`. The final launcher
+`run_denoise_final.cmd <how> <tol>` exists but was not run.
