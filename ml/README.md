@@ -1278,3 +1278,98 @@ comparables, and the smoothing removes real differences between similar units
 
 From `ml/`: `run_denoise_sweep.cmd`. The final launcher
 `run_denoise_final.cmd <how> <tol>` exists but was not run.
+
+## Road access features (not served)
+
+Road facts at every map pin, from OpenStreetMap. Road data © OpenStreetMap
+contributors, ODbL (Geofabrik Thailand extract of 2026-12-13). The served model
+is unchanged and nothing is deployed. Results are in `models_roads/`.
+
+### What was done
+
+`build_roads.py` keeps drivable `highway` ways inside lat 13.40–14.40 and lon
+100.00–101.10. Each way is resampled every 25 m along its length and saved to
+`Data/osm/roads_bkk.npz` (358,643 ways, 3,487,969 points; git-ignored). The
+classes are motorway 6, trunk 5, primary 4, secondary 3, tertiary 2,
+unclassified or residential 1, and living street 0; links take their parent's
+class. `roads.py` adds six features per pin; a row without a pin gets -1:
+
+| feature | meaning |
+|---|---|
+| `road_major_m` | metres to the nearest motorway, trunk or primary road (capped at 20 km) |
+| `road_secondary_m` | metres to the nearest road of class secondary or above |
+| `road_tertiary_m` | metres to the nearest road of class tertiary or above |
+| `road_any_m` | metres to the nearest drivable road |
+| `road_any_class` | class of that nearest road |
+| `road_km_500m` | km of road within 500 m (how built-up the area is) |
+
+The switch is `OPENPLOT_ROADS` (path to the index). Unset leaves the features as
+before. Model settings are the December ones.
+
+### Validation
+
+Source: `models_roads/sweep_roads.json`; the baseline row is the no-cleaning run
+in `models_cleaning/sweep.json`. Validation MdAPE in %.
+
+| run | overall | condo | townhouse | land | house |
+|---|---:|---:|---:|---:|---:|
+| no roads | 12.879 | 10.87 | 15.75 | 30.29 | 18.90 |
+| with roads | 12.880 | 10.83 | 15.91 | 29.18 | 18.69 |
+
+The go rule agreed before the run was: overall better, or land better with
+overall no worse than +0.05 points. Land improved by 1.1 points and overall
+moved by +0.001, so the final model was trained and the test set was scored once.
+
+### Locked-test comparison
+
+A = `models_baseline_oct` (October data, served-equivalent), B = `models_roads`.
+Source: `models_roads/compare_vs_oct.json`.
+
+| Slice | Rows | MdAPE A | MdAPE B | Within_10Pct A | Within_10Pct B |
+|---|---:|---:|---:|---:|---:|
+| Overall | 14,075 | 12.05 | 12.04 | 42.7 | 42.9 |
+| Condo (คอนโด) | 9,474 | 10.11 | 10.20 | 49.5 | 49.2 |
+| Townhouse (ทาวน์เฮ้าส์) | 1,580 | 17.03 | 16.04 | 30.8 | 32.5 |
+| Land (ที่ดิน) | 470 | 34.37 | 30.30 | 16.6 | 18.5 |
+| House (บ้านเดี่ยว) | 2,551 | 18.47 | 18.14 | 29.6 | 30.2 |
+
+Against the December model, which has the same data and settings and only lacks
+the road features (`models_roads/compare_vs_dec.json`, 14,910 shared rows): overall
+12.27 against 12.18, condo 10.37 against 10.29, townhouse 16.10 against 16.10,
+land 31.23 against 30.30, and house 18.28 against 18.40.
+
+### Verdict
+
+The target was overall MdAPE below 12.05% with condo no worse than 10.11%. Overall
+is 12.04%, which is below the target but only by noise. Condo is 10.20%, so the
+target is **missed** on condo. On the same data, road features improve the
+December model overall (12.27 to 12.18) and for land (31.23 to 30.30), and condo
+improves too (10.37 to 10.29). The condo gap to the October baseline was already
+there in the December model, so it comes from the December data, not from the
+roads. Land and townhouse are small samples (470 and 1,580 rows), so their gains
+are uncertain. The test fold had been read in earlier experiments, so all these
+figures are slightly optimistic.
+
+A possible next step is to keep the October model for condos and use this model
+for the other types. It was chosen after looking at test figures, so it would have
+to be measured on a fresh scrape before it is trusted.
+
+Serving is not wired. `api.py` would need `OPENPLOT_ROADS` set and the index file
+shipped with the bundle. Without them, a roads bundle fails with a `KeyError` on
+the missing columns.
+
+### How to reproduce
+
+From `ml/`:
+
+```
+pip install osmium==4.4.0
+python build_roads.py
+run_roads_sweep.cmd
+run_roads_final.cmd
+python compare_runs.py models_baseline_oct/test_preds.csv.gz models_roads/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+python compare_runs.py models_2026-12/test_preds.csv.gz models_roads/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+```
+
+`compare_runs.py` writes `compare.json` next to the second file. After each command
+it was renamed by hand to `compare_vs_oct.json` and `compare_vs_dec.json`.
