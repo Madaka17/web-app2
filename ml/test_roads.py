@@ -79,16 +79,16 @@ def test_densify_uniform_on_dense_nodes():
     assert abs(np.mean(gaps[:-1]) - 25.0) <= 2.5  # within 10 % of 25 m, last gap excluded
 
 
-def test_start_near_box_margin():
-    # probes sit 0.04 inside / 0.06 outside the 0.05 margin, away from float edge noise
-    assert build_roads.start_near_box(13.36, 100.5)       # just inside the south margin
-    assert not build_roads.start_near_box(13.34, 100.5)
-    assert build_roads.start_near_box(14.44, 100.5)       # just inside the north margin
-    assert not build_roads.start_near_box(14.46, 100.5)
-    assert build_roads.start_near_box(13.75, 101.14)      # just inside the east margin
-    assert not build_roads.start_near_box(13.75, 101.16)
-    assert build_roads.start_near_box(13.75, 99.96)       # just inside the west margin
-    assert not build_roads.start_near_box(13.75, 99.94)
+def test_way_entering_box_is_kept():
+    # first node 0.5 deg west of the box, last node inside: inside points must survive
+    lon = np.array([99.5, 100.5])
+    lat = np.array([13.75, 13.75])
+    res = build_roads.way_to_arrays({"highway": "motorway"}, lat, lon)
+    assert res is not None
+    wl, wn, wc = res
+    assert len(wn) > 0
+    assert np.all(wn >= 100.00) and np.all(wn <= 101.10)
+    assert set(wc.tolist()) == {6}
 
 
 def test_clip_to_box_keeps_inside_points():

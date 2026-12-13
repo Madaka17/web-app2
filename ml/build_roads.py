@@ -72,12 +72,6 @@ def densify(lat, lon, max_m=MAX_SPACING_M):
     return np.append(out_lat, lat[-1]), np.append(out_lon, lon[-1])
 
 
-def start_near_box(lat, lon, margin=0.05):
-    """True if a point lies inside the Bangkok box expanded by margin degrees."""
-    return (BOX_LAT[0] - margin <= lat <= BOX_LAT[1] + margin
-            and BOX_LON[0] - margin <= lon <= BOX_LON[1] + margin)
-
-
 def clip_to_box(lat, lon):
     lat = np.asarray(lat, dtype=float)
     lon = np.asarray(lon, dtype=float)
@@ -111,9 +105,6 @@ try:
             if road_class(tags) is None:
                 return
             try:
-                first = next(iter(w.nodes))
-                if not start_near_box(first.lat, first.lon):
-                    return
                 lats = [n.lat for n in w.nodes]
                 lons = [n.lon for n in w.nodes]
             except osmium.InvalidLocationError:
