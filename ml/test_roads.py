@@ -3,6 +3,10 @@
 All data here is synthetic and written to tmp_path; the real pbf is never read.
 """
 import math
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -12,6 +16,7 @@ import build_roads
 import roads
 
 R = 6_371_000.0
+ML_DIR = Path(__file__).resolve().parent
 
 
 def _haversine_m(lat1, lon1, lat2, lon2):
@@ -166,3 +171,78 @@ def test_km_within_500m(tmp_path):
 def test_index_cached(tmp_path):
     p = _write_index(tmp_path, [(np.array([13.75, 13.76]), np.array([100.5, 100.5]), 2)])
     assert roads.load_index(p) is roads.load_index(p)
+
+
+# --- OPENPLOT_ROADS switch (prepare_data) ----------------------------------
+# FEATURES is fixed at import, so the env-dependent checks run in a fresh
+# interpreter. The pytest process never reloads prepare_data.
+
+def _run_py(code, roads_path=None):
+    env = {k: v for k, v in os.environ.items() if k != "OPENPLOT_ROADS"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    if roads_path is not None:
+        env["OPENPLOT_ROADS"] = str(roads_path)
+    return subprocess.run([sys.executable, "-c", code], cwd=ML_DIR, env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=300)
+
+
+def test_features_unchanged_without_roads():
+    code = (
+        "import sys\n"
+        "import prepare_data as p\n"
+        "print(p.ROADS_PATH)\n"
+        "print(p.FEATURES == p.BASE_FEATURES + list(p.EXTRA_V2))\n"
+        "print('roads' in sys.modules)\n"
+    )
+    r = _run_py(code)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["None", "True", "False"]
+
+
+def test_features_include_roads_with_env(tmp_path):
+    p = _write_index(tmp_path, [(np.full(41, 13.75), np.linspace(100.50, 100.52, 41), 4)])
+    code = (
+        "import sys\n"
+        "import prepare_data as p\n"
+        "print('roads' in sys.modules)\n"
+        "print(p.FEATURES[-6:] == list(p.roads.ROAD_FEATURES))\n"
+        "print(p.ROADS_PATH is not None)\n"
+    )
+    r = _run_py(code, roads_path=p)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["True", "True", "True"]
+
+
+def test_attach_road_features_unpinned_row_is_minus_one(tmp_path):
+    import prepare_data
+    p = _write_index(tmp_path, [(np.full(41, 13.75), np.linspace(100.50, 100.52, 41), 4)])
+    out = pd.DataFrame({"area_sqm": [50.0, 60.0]}, index=[7, 9])
+    lat = np.array([13.75, np.nan])
+    lon = np.array([100.51, np.nan])
+    res = prepare_data.attach_road_features(out, lat, lon, p)
+    assert list(res.index) == [7, 9]
+    assert res.loc[7, "road_any_class"] == 4
+    assert res.loc[7, "road_major_m"] < 50
+    for col in roads.ROAD_FEATURES:
+        assert res.loc[9, col] == -1
+
+
+# --- roads sweep (fit_clean_sweep) ------------------------------------------
+
+def test_sweep_config_roads():
+    import fit_clean_sweep as fcs
+    assert fcs.sweep_config([])["roads"] is False
+    cfg = fcs.sweep_config(["--roads"])
+    assert cfg["roads"] is True
+    assert cfg["ks"] == () and cfg["denoise"] == ()
+    assert cfg["out_name"] == "sweep_roads.json"
+    assert fcs.sweep_steps((), (), roads=True) == [
+        "load + clean", "roads: build frames", "roads: train", "roads: score val"]
+
+
+def test_roads_sweep_refuses_without_env():
+    env = {k: v for k, v in os.environ.items() if k != "OPENPLOT_ROADS"}
+    r = subprocess.run([sys.executable, "fit_clean_sweep.py", "--roads"], cwd=ML_DIR,
+                       env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+    assert r.returncode == 2
+    assert "OPENPLOT_ROADS" in r.stderr

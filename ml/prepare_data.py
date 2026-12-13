@@ -61,6 +61,13 @@ def _parse_extra_data(raw: str) -> tuple:
 
 
 EXTRA_DATA = _parse_extra_data(os.environ.get("OPENPLOT_EXTRA_DATA", ""))
+# Road index (build_roads.py) for OPENPLOT_ROADS. Unset -> roads.py is never imported
+# and ROAD_COLS stays empty, so FEATURES is unchanged.
+ROADS_PATH = os.environ.get("OPENPLOT_ROADS") or None
+ROAD_COLS: tuple = ()
+if ROADS_PATH:
+    import roads
+    ROAD_COLS = roads.ROAD_FEATURES
 
 # Listing types the app prices. Shops, warehouses, hotels etc. are dropped.
 PROPERTY_TYPES = ("คอนโด", "บ้านเดี่ยว", "ทาวน์เฮ้าส์", "ที่ดิน")
@@ -121,7 +128,7 @@ EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
 # Read from the listing text (text_facts): plot size in wa, floors, corner.
 EXTRA_V3 = ("land_sqwa", "floors", "corner")
 # The served feature list: every model is trained and predicted on this, and the bundle records it.
-FEATURES = BASE_FEATURES + list(EXTRA_V2)
+FEATURES = BASE_FEATURES + list(EXTRA_V2) + list(ROAD_COLS)
 TARGET = "appraisal_value"
 
 # Appraisals below this are data-entry noise (the raw min is 0.01 THB).
@@ -698,6 +705,13 @@ def _shrink(med: np.ndarray, n: np.ndarray, parent: np.ndarray, k: float) -> np.
     return (n * med + k * parent) / (n + k)
 
 
+def attach_road_features(out: pd.DataFrame, lat, lon, path) -> pd.DataFrame:
+    """Attach the six road columns from the index at `path`; NaN pins get -1."""
+    import roads  # only reached when OPENPLOT_ROADS is set
+    feats = roads.load_index(path).features(lat, lon)
+    return out.assign(**{c: feats[c].to_numpy() for c in roads.ROAD_FEATURES})
+
+
 def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     """Attach every column in NUMERIC. Never returns NaN: each lookup that
     misses falls back to the next width out, and the widest is a constant."""
@@ -783,6 +797,10 @@ def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     # A house that names (or snaps to) a project is in that estate.
     in_project = out["project_key"].notna() & out["collateral_type"].isin(ESTATE_TYPES)
     out["estate"] = out["estate"].astype(float).where(~(out["estate"].isna() & in_project), IN_ESTATE)
+    if ROADS_PATH:
+        # Raw lat/lon: NaN pins are handled inside the index lookup, before the UNKNOWN fill below.
+        out = attach_road_features(out, out["latitude"].to_numpy(dtype=float),
+                                   out["longitude"].to_numpy(dtype=float), ROADS_PATH)
     for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude",
                 *EXTRA_V3):
         out[col] = out[col].astype(float).fillna(UNKNOWN)

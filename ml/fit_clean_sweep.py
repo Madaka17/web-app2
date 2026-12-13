@@ -10,6 +10,8 @@ Output: OUT/sweep.json = {"runs": [...], "best_k": k-or-null}.
 With --label-only: label-only variant (dedupe off, ks 2.5/3.5/5.0) to OUT/sweep_label.json.
 With --denoise: fit-label denoising variants (no cleaning) to OUT/sweep_denoise.json,
 {"runs": [...], "best": the run with the lowest validation MdAPE}.
+With --roads: one run with the road features (OPENPLOT_ROADS must be set; exit 2 otherwise),
+no cleaning, no denoise, written to sweep_roads.json as {"runs": [run], "best": run}.
 The data is loaded and cleaned once and reused for every k.
 """
 from __future__ import annotations
@@ -21,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 import train_models as tm
-from prepare_data import CATEGORICAL, FEATURES, TARGET, clean, load_raw, log_ppsqm
+from prepare_data import CATEGORICAL, FEATURES, ROADS_PATH, TARGET, clean, load_raw, log_ppsqm
 from progress import Progress
 
 CLEAN_KS = (None, 2.5, 3.5, 5.0)
@@ -40,8 +42,11 @@ def denoise_label(how: str, tol: float) -> str:
     return f"{how}:{tol}"
 
 
-def sweep_steps(ks=CLEAN_KS, denoise=()) -> list[str]:
-    labels = [k_label(k) for k in ks] + [denoise_label(how, tol) for how, tol in denoise]
+def sweep_steps(ks=CLEAN_KS, denoise=(), roads=False) -> list[str]:
+    if roads:
+        labels = ["roads"]
+    else:
+        labels = [k_label(k) for k in ks] + [denoise_label(how, tol) for how, tol in denoise]
     steps = ["load + clean"]
     for label in labels:
         steps += [f"{label}: build frames", f"{label}: train", f"{label}: score val"]
@@ -55,12 +60,16 @@ def sweep_config(argv: list[str]) -> dict:
     """--label-only: the three fit-only k values with dedupe off (no-clean baseline is in
     sweep.json already), written to sweep_label.json. --denoise: the denoise variants with
     no cleaning, written to sweep_denoise.json. Otherwise the full sweep to sweep.json."""
+    if "--roads" in argv:
+        return {"ks": (), "dedupe": True, "denoise": (), "roads": True,
+                "out_name": "sweep_roads.json"}
     if "--label-only" in argv:
-        return {"ks": LABEL_KS, "dedupe": False, "denoise": (), "out_name": "sweep_label.json"}
+        return {"ks": LABEL_KS, "dedupe": False, "denoise": (), "roads": False,
+                "out_name": "sweep_label.json"}
     if "--denoise" in argv:
-        return {"ks": (), "dedupe": True, "denoise": DENOISE_VARIANTS,
+        return {"ks": (), "dedupe": True, "denoise": DENOISE_VARIANTS, "roads": False,
                 "out_name": "sweep_denoise.json"}
-    return {"ks": CLEAN_KS, "dedupe": True, "denoise": (), "out_name": "sweep.json"}
+    return {"ks": CLEAN_KS, "dedupe": True, "denoise": (), "roads": False, "out_name": "sweep.json"}
 
 
 def best_k(runs: list[dict]):
@@ -84,10 +93,12 @@ def score_by_type(types, y_true: np.ndarray, y_pred: np.ndarray) -> dict:
 
 
 def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progress,
-            dedupe: bool = True, denoise: tuple[str, float] | None = None) -> dict:
+            dedupe: bool = True, denoise: tuple[str, float] | None = None,
+            label: str | None = None) -> dict:
     """Train and score one variant. denoise=(how, tol) runs with no cleaning (k must be None)
     and records the denoise report instead of the fit_clean report."""
-    label = k_label(k) if denoise is None else denoise_label(*denoise)
+    if label is None:
+        label = k_label(k) if denoise is None else denoise_label(*denoise)
     progress.start(f"{label}: build frames")
     frames = tm.build_frames(df, with_test=False, clean_k=k, clean_dedupe=dedupe, denoise=denoise)
     progress.done()
@@ -129,9 +140,13 @@ def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progres
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
-    OUT.mkdir(parents=True, exist_ok=True)
     cfg = sweep_config(sys.argv[1:])
-    progress = Progress(sweep_steps(cfg["ks"], cfg["denoise"]))
+    if cfg["roads"] and not ROADS_PATH:
+        print("--roads needs OPENPLOT_ROADS set to the road index .npz "
+              "(run_roads_sweep.cmd sets it)", file=sys.stderr)
+        sys.exit(2)
+    OUT.mkdir(parents=True, exist_ok=True)
+    progress = Progress(sweep_steps(cfg["ks"], cfg["denoise"], cfg["roads"]))
     settings = tm.run_settings()
     tm.build_models(overrides=settings["overrides"])  # validates overrides before loading data
 
@@ -142,7 +157,12 @@ def main() -> None:
     runs = [run_one(df, k, settings, progress, dedupe=cfg["dedupe"]) for k in cfg["ks"]]
     runs += [run_one(df, None, settings, progress, dedupe=cfg["dedupe"], denoise=v)
              for v in cfg["denoise"]]
-    if cfg["denoise"]:
+    if cfg["roads"]:
+        run = run_one(df, None, settings, progress, dedupe=cfg["dedupe"], label="roads")
+        run["roads"] = ROADS_PATH
+        result = {"runs": [run], "best": run}
+        summary = "best: roads"
+    elif cfg["denoise"]:
         result = {"runs": runs, "best": best_run(runs)}
         summary = f"best: {denoise_label(result['best']['how'], result['best']['price_tol'])}"
     else:
