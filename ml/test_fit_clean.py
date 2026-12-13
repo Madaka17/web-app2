@@ -4,7 +4,11 @@ import numpy as np
 import pytest
 import pandas as pd
 
+from prepare_data import TARGET
 from fit_clean import (
+    apply_denoise,
+    denoise_targets,
+    unit_clusters,
     _loo_median,
     fit_keep_mask,
     heldout_copies,
@@ -298,3 +302,81 @@ def test_sweep_config_label_only_selects_ks_and_output():
     assert full["ks"] == (None, 2.5, 3.5, 5.0)
     assert full["dedupe"] is True
     assert full["out_name"] == "sweep.json"
+
+
+def test_clusters_join_copies_any_source():
+    fit = pd.concat([
+        _rows([20_000]),
+        _rows([20_800], source="dotproperty"),
+        _rows([21_600]),
+    ], ignore_index=True)
+    assert unit_clusters(fit, price_tol=0.10).nunique() == 1
+    assert unit_clusters(fit, price_tol=0.03).nunique() == 3
+
+
+def test_clusters_never_merge_known_projects():
+    fit = pd.concat([_rows([20_000], project="A"), _rows([20_000], project="B")],
+                    ignore_index=True)
+    assert unit_clusters(fit, price_tol=0.10).nunique() == 2
+    missing = pd.concat([_rows([20_000], project="A"), _rows([20_000], project=None)],
+                        ignore_index=True)
+    assert unit_clusters(missing, price_tol=0.10).nunique() == 1
+
+
+def test_unusable_rows_are_singletons():
+    fit = _rows([20_000] * 4).assign(district=[np.nan, "D1", "D1", "D1"],
+                                     area_sqm=[50.0, np.nan, 50.0, 50.0])
+    clusters = unit_clusters(fit, price_tol=0.10)
+    assert clusters.iloc[2] == clusters.iloc[3]
+    assert len(set(clusters.tolist())) == 3
+
+
+def test_median_label():
+    fit = _rows([1.0e6 / 50, 1.1e6 / 50, 1.5e6 / 50])
+    new, report = denoise_targets(fit, price_tol=0.6, how="median")
+    assert (new == 1_100_000).all()
+    assert report["clusters"] == 1
+    assert report["clustered_rows"] == 3
+
+
+def test_latest_label_and_tie():
+    fit = pd.concat([
+        _rows([20_000], posted="2026-11-01"),
+        _rows([22_000], posted="2026-11-05"),
+        _rows([21_000], posted="2026-11-03"),
+    ], ignore_index=True)
+    new, _ = denoise_targets(fit, price_tol=0.6, how="latest")
+    assert (new == 1_100_000).all()
+    tie = _rows([20_000, 22_000], posted="2026-11-01")
+    new_tie, _ = denoise_targets(tie, price_tol=0.6, how="latest")
+    assert (new_tie == 1_100_000).all()
+
+
+@pytest.mark.parametrize("how", ["median", "latest"])
+def test_singleton_price_exact(how):
+    fit = _rows([1]).assign(appraisal_value=[1_234_567.891])
+    new, report = denoise_targets(fit, price_tol=0.1, how=how)
+    assert new.iloc[0] == 1_234_567.891
+    assert report["clustered_rows"] == 0
+    assert report["median_abs_change_pct"] == 0.0
+
+
+def test_apply_denoise_touches_fit_only():
+    fit_rows = _rows([20_000, 22_000, 24_000], posted="2026-11-01")
+    val_rows = _rows([20_000], fold="val").assign(bedrooms=5.0)
+    cal_rows = _rows([30_000], fold="cal").assign(bedrooms=6.0)
+    train_all = pd.concat([fit_rows, val_rows, cal_rows], ignore_index=True)
+
+    out, report = apply_denoise(train_all, how="median", price_tol=0.6)
+
+    fit_mask = train_all["fold"].eq("fit")
+    assert len(out) == len(train_all)
+    assert (out.loc[fit_mask, TARGET] == 1_100_000).all()
+    assert report["fit_rows"] == 3
+    pd.testing.assert_frame_equal(out.loc[~fit_mask], train_all.loc[~fit_mask])
+    assert (out["area_sqm"] == train_all["area_sqm"]).all()
+
+
+def test_bad_how_raises():
+    with pytest.raises(ValueError):
+        denoise_targets(_rows([20_000]), price_tol=0.1, how="mean")

@@ -21,6 +21,34 @@ def _log_ppsqm(df: pd.DataFrame) -> pd.Series:
     return np.log(df[TARGET].astype(float) / df["area_sqm"].astype(float))
 
 
+HOW_OPTIONS = ("median", "latest")
+
+
+def _walk_clusters(gid: np.ndarray, price: np.ndarray, key: np.ndarray,
+                   price_tol: float) -> tuple[np.ndarray, np.ndarray]:
+    """Price walk inside each group. Returns (order, cid): the sort permutation by
+    (gid, price) and the cluster id of each sorted row. A row joins the open cluster while
+    its group is unchanged, its price is within price_tol of the cluster's first price, and
+    its project key does not contradict the cluster's."""
+    order = np.lexsort((price, gid))
+    g_s, p_s, k_s = gid[order], price[order], key[order]
+    cid = np.empty(len(order), dtype=int)
+    cluster = -1
+    anchor = np.nan
+    cluster_key = None
+    for i in range(len(order)):
+        joins = (i > 0 and g_s[i] == g_s[i - 1] and p_s[i] <= anchor * (1 + price_tol)
+                 and _same_project(k_s[i], cluster_key))
+        if joins:
+            if pd.isna(cluster_key):
+                cluster_key = k_s[i]
+        else:
+            cluster += 1
+            anchor, cluster_key = p_s[i], k_s[i]
+        cid[i] = cluster
+    return order, cid
+
+
 def same_site_reposts(fit: pd.DataFrame, price_tol: float = 0.03) -> pd.Series:
     """True for fit rows that repeat a listing from the same source.
 
@@ -48,23 +76,7 @@ def same_site_reposts(fit: pd.DataFrame, price_tol: float = 0.03) -> pd.Series:
     posted = pd.to_datetime(sub["posted"], utc=True, errors="coerce").fillna(
         pd.Timestamp(0, tz="UTC")).astype("int64").to_numpy()
 
-    order = np.lexsort((price, gid))
-    g_s, p_s, k_s = gid[order], price[order], key[order]
-    cid = np.empty(len(order), dtype=int)
-    cluster = -1
-    anchor = np.nan
-    cluster_key = None
-    for i in range(len(order)):
-        joins = (i > 0 and g_s[i] == g_s[i - 1] and p_s[i] <= anchor * (1 + price_tol)
-                 and _same_project(k_s[i], cluster_key))
-        if joins:
-            if pd.isna(cluster_key):
-                cluster_key = k_s[i]
-        else:
-            cluster += 1
-            anchor, cluster_key = p_s[i], k_s[i]
-        cid[i] = cluster
-
+    order, cid = _walk_clusters(gid, price, key, price_tol)
     orig = rows[order]
     by_cluster = np.lexsort((orig, posted[order], cid))
     last = np.r_[cid[by_cluster][1:] != cid[by_cluster][:-1], True]
@@ -90,6 +102,77 @@ def heldout_copies(fit: pd.DataFrame, heldout: pd.DataFrame, price_tol: float = 
     drop = np.zeros(len(fit), dtype=bool)
     drop[m["_pos"].to_numpy(dtype=int)] = True
     return pd.Series(drop, index=fit.index)
+
+
+def unit_clusters(fit: pd.DataFrame, price_tol: float) -> pd.Series:
+    """Cluster id per fit row: copies of one unit, from any source.
+
+    Groups by type, district, rounded area and bedrooms; inside a group the price walk
+    of _walk_clusters joins rows into clusters. Rows with a missing type, district or area
+    each get their own id.
+    """
+    usable = fit[["collateral_type", "district", "area_sqm"]].notna().all(axis=1).to_numpy()
+    rows = np.flatnonzero(usable)
+    cid_out = np.empty(len(fit), dtype=int)
+    next_id = 0
+    if len(rows):
+        sub = fit.iloc[rows]
+        frame = pd.DataFrame({
+            "t": sub["collateral_type"].to_numpy(),
+            "d": sub["district"].to_numpy(),
+            "a": sub["area_sqm"].round().to_numpy(),
+            "b": sub["bedrooms"].to_numpy(),
+        })
+        gid = frame.groupby(["t", "d", "a", "b"], dropna=False, sort=False).ngroup().to_numpy()
+        price = sub[TARGET].to_numpy(dtype=float)
+        key = sub["project_key"].to_numpy(dtype=object)
+        order, cid = _walk_clusters(gid, price, key, price_tol)
+        cid_out[rows[order]] = cid
+        next_id = int(cid.max()) + 1
+    unusable = np.flatnonzero(~usable)
+    cid_out[unusable] = next_id + np.arange(len(unusable))
+    return pd.Series(cid_out, index=fit.index)
+
+
+def denoise_targets(fit: pd.DataFrame, price_tol: float, how: str) -> tuple[pd.Series, dict]:
+    """New price per fit row: the median (how="median") or the price of the latest posting
+    (how="latest", ties to the last row) of its copy cluster. Singletons keep their price.
+    """
+    if how not in HOW_OPTIONS:
+        raise ValueError(f"how must be one of {HOW_OPTIONS}, got {how!r}")
+    price = fit[TARGET].to_numpy(dtype=float)
+    cid = unit_clusters(fit, price_tol).to_numpy()
+    size = np.bincount(cid)
+    clustered = size[cid] >= 2
+    if how == "median":
+        label = pd.Series(price).groupby(cid).transform("median").to_numpy()
+    else:
+        posted = pd.to_datetime(fit["posted"], utc=True, errors="coerce").fillna(
+            pd.Timestamp(0, tz="UTC")).astype("int64").to_numpy()
+        order = np.lexsort((np.arange(len(fit)), posted, cid))
+        last = np.r_[cid[order][1:] != cid[order][:-1], True]
+        winners = order[last]
+        label = pd.Series(price[winners], index=cid[winners]).reindex(cid).to_numpy()
+    new = np.where(clustered, label, price)
+    change = np.abs(new[clustered] - price[clustered]) / price[clustered] * 100.0
+    report = {
+        "how": how,
+        "price_tol": price_tol,
+        "fit_rows": int(len(fit)),
+        "clustered_rows": int(clustered.sum()),
+        "clusters": int(np.unique(cid[clustered]).size),
+        "median_abs_change_pct": float(np.median(change)) if change.size else 0.0,
+    }
+    return pd.Series(new, index=fit.index), report
+
+
+def apply_denoise(train_all: pd.DataFrame, how: str, price_tol: float) -> tuple[pd.DataFrame, dict]:
+    """Copy of train_all with TARGET replaced on fit rows only; val, cal and area are untouched."""
+    fit_mask = train_all["fold"].eq("fit").to_numpy()
+    new, report = denoise_targets(train_all.loc[fit_mask], price_tol, how)
+    out = train_all.copy()
+    out.loc[fit_mask, TARGET] = new.to_numpy()
+    return out, report
 
 
 def _loo_median(values: np.ndarray, min_rows: int) -> np.ndarray:
