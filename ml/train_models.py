@@ -38,6 +38,7 @@ from prepare_data import (
     build_training_frame, clean, load_raw, log_ppsqm, split, to_price,
 )
 from estate import ESTATE_TYPES, estate_premium
+from fit_clean import fit_keep_mask
 from progress import Progress, model_callbacks
 
 STEPS = [
@@ -321,8 +322,33 @@ def app_views(rows: pd.DataFrame, ref: dict) -> dict[str, pd.DataFrame]:
 PRIMARY_VIEW = "click"
 
 
+def fit_clean_k(environ=None) -> float | None:
+    """OPENPLOT_FIT_CLEAN_K: the fit-only cleaning threshold, or None (no cleaning).
+    Unset or empty means off; anything that is not a number > 0 is an error."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_FIT_CLEAN_K") or "").strip()
+    if not raw:
+        return None
+    try:
+        k = float(raw)
+    except ValueError:
+        k = float("nan")
+    if not k > 0:
+        raise ValueError(f"OPENPLOT_FIT_CLEAN_K must be a number > 0, got {raw!r}")
+    return k
+
+
+def apply_fit_clean(train_all: pd.DataFrame, test: pd.DataFrame,
+                    clean_k: float | None) -> tuple[pd.DataFrame, dict | None]:
+    """Drop the flagged fit rows from train_all. None leaves train_all untouched."""
+    if clean_k is None:
+        return train_all, None
+    keep, report = fit_keep_mask(train_all, test, clean_k)
+    return train_all[keep], report
+
+
 def build_frames(df: pd.DataFrame, with_test: bool = True,
-                 progress: Progress | None = None) -> dict:
+                 progress: Progress | None = None, clean_k: float | None = None) -> dict:
     """Split the cleaned listings and build the fit, validation and (optionally)
     test frames. The shared path for main() and tune_experiment.
 
@@ -330,6 +356,7 @@ def build_frames(df: pd.DataFrame, with_test: bool = True,
     split out but nothing downstream sees them. `progress`, when given, reports
     the two STEPS entries "build fit frame" and "build val/test views"."""
     train_all, test = split(df)
+    train_all, fit_clean_report = apply_fit_clean(train_all, test, clean_k)
     # Comparables for a fit row come from the years before it; for validation
     # and test they come from every year the model was allowed to see. That is
     # what serving does, so it is what the score has to be measured under.
@@ -348,6 +375,7 @@ def build_frames(df: pd.DataFrame, with_test: bool = True,
         "fit_frame": fit_frame,
         "fit_ref": fit_ref,
         "val_frame": app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW],
+        "fit_clean": fit_clean_report,
     }
     if with_test:
         out["test"] = test
@@ -397,7 +425,11 @@ def main() -> None:
     df, report = clean(load_raw())
     progress.done()
 
-    frames = build_frames(df, progress=progress)
+    clean_k = fit_clean_k()
+    frames = build_frames(df, progress=progress, clean_k=clean_k)
+    fit_clean_report = frames["fit_clean"]
+    if fit_clean_report is not None:
+        print(f"fit-only cleaning k={clean_k:g}: {fit_clean_report}")
     train_all, test = frames["train_all"], frames["test"]
     fit_frame, fit_ref, val_frame = frames["fit_frame"], frames["fit_ref"], frames["val_frame"]
     test_views = frames["test_views"]
@@ -542,6 +574,7 @@ def main() -> None:
     }, OUT / "ensemble.joblib", compress=3)
 
     (OUT / "metrics.json").write_text(json.dumps({
+        "fit_clean": fit_clean_report,
         "protocol": {
             "fit_years": sorted(int(y) for y in fit_frame.year.unique()),
             "validation": f"{FOLD_FRACTIONS['val']:.0%} of {TEST_YEARS} rows, seed {FOLD_SEED}",

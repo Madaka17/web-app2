@@ -178,3 +178,76 @@ def test_loo_median_matches_naive():
     values = rng.normal(size=13)
     np.testing.assert_allclose(_loo_median(values, min_rows=5), naive(values, 5), equal_nan=True)
 
+
+
+# --- Task 2: env switch, train_all masking, sweep helpers -------------------------
+
+import train_models as tm  # noqa: E402
+import fit_clean_sweep as sweep  # noqa: E402
+
+
+def test_fit_clean_k_env():
+    assert tm.fit_clean_k(environ={}) is None
+    assert tm.fit_clean_k(environ={"OPENPLOT_FIT_CLEAN_K": ""}) is None
+    assert tm.fit_clean_k(environ={"OPENPLOT_FIT_CLEAN_K": "3.5"}) == 3.5
+    for bad in ("abc", "0", "-1", "nan"):
+        with pytest.raises(ValueError):
+            tm.fit_clean_k(environ={"OPENPLOT_FIT_CLEAN_K": bad})
+
+
+def _fit_block(ppsqm_list, **kw):
+    """One fit project; each row in its own district so same-site repost logic does not fire."""
+    return pd.concat([_rows([p], district=f"D{i}", project="P", **kw)
+                      for i, p in enumerate(ppsqm_list)], ignore_index=True)
+
+
+def test_apply_fit_clean_none_is_unchanged():
+    train_all = pd.concat([_fit_block([100_000] * 8 + [1_000_000], fold="fit"),
+                           _rows([100_000], district="V1", project="Q", fold="val")],
+                          ignore_index=True)
+    test = _rows([100_000], district="T1", project="R", fold="test")
+    out, report = tm.apply_fit_clean(train_all, test, None)
+    pd.testing.assert_frame_equal(out, train_all)
+    assert report is None
+
+
+def test_apply_fit_clean_drops_only_fit_rows():
+    train_all = pd.concat([_fit_block([100_000] * 8 + [1_000_000], fold="fit"),
+                           _rows([100_000], district="V1", project="Q", fold="val")],
+                          ignore_index=True)
+    test = _rows([100_000], district="T1", project="R", fold="test")
+    out, report = tm.apply_fit_clean(train_all, test, 2.5)
+    assert len(out) == len(train_all) - 1
+    assert 8 not in out.index  # the x10 typo row
+    assert (out["fold"] == "val").sum() == 1
+    assert report["k"] == 2.5
+    assert report["price_x10"] == 1
+    assert report["fit_in"] == 9
+    assert report["fit_out"] == 8
+
+
+def test_sweep_steps_and_labels():
+    assert sweep.k_label(None) == "k=none"
+    assert sweep.k_label(2.5) == "k=2.5"
+    assert sweep.k_label(5.0) == "k=5"
+    assert sweep.sweep_steps((None, 2.5)) == [
+        "load + clean",
+        "k=none: build frames", "k=none: train", "k=none: score val",
+        "k=2.5: build frames", "k=2.5: train", "k=2.5: score val",
+    ]
+
+
+def test_best_k_lowest_val_mdape_none_allowed():
+    runs = [{"k": None, "val_mdape": 12.0}, {"k": 2.5, "val_mdape": 11.0},
+            {"k": 5.0, "val_mdape": 11.5}]
+    assert sweep.best_k(runs) == 2.5
+    runs[1]["val_mdape"] = 13.0
+    runs[2]["val_mdape"] = 13.0
+    assert sweep.best_k(runs) is None
+
+
+def test_score_by_type_uses_mdape_per_type():
+    types = np.array(["a", "a", "b"])
+    out = sweep.score_by_type(types, np.array([100.0, 100.0, 100.0]),
+                              np.array([110.0, 90.0, 150.0]))
+    assert out == {"a": pytest.approx(10.0), "b": pytest.approx(50.0)}
