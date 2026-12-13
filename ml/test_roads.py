@@ -5,6 +5,7 @@ All data here is synthetic and written to tmp_path; the real pbf is never read.
 import math
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import build_roads
@@ -64,6 +65,32 @@ def test_densify_spacing():
     assert max(gaps) <= 25.0 + 0.01
 
 
+def test_densify_uniform_on_dense_nodes():
+    # 500 m way made of 5 m segments: must come back resampled at 25 m, not kept dense
+    n = 101
+    lat = np.full(n, 13.75)
+    lon = np.linspace(100.5, 100.5 + 500 / (R * math.pi / 180 * math.cos(math.radians(13.75))), n)
+    dl, dn = build_roads.densify(lat, lon, max_m=25.0)
+    assert 20 <= len(dl) <= 22  # 21 points ±1
+    assert dl[0] == lat[0] and dn[0] == lon[0]
+    assert dl[-1] == lat[-1] and dn[-1] == lon[-1]
+    gaps = [_haversine_m(dl[i], dn[i], dl[i + 1], dn[i + 1]) for i in range(len(dl) - 1)]
+    assert max(gaps) <= 25.0 + 0.01
+    assert abs(np.mean(gaps[:-1]) - 25.0) <= 2.5  # within 10 % of 25 m, last gap excluded
+
+
+def test_start_near_box_margin():
+    # probes sit 0.04 inside / 0.06 outside the 0.05 margin, away from float edge noise
+    assert build_roads.start_near_box(13.36, 100.5)       # just inside the south margin
+    assert not build_roads.start_near_box(13.34, 100.5)
+    assert build_roads.start_near_box(14.44, 100.5)       # just inside the north margin
+    assert not build_roads.start_near_box(14.46, 100.5)
+    assert build_roads.start_near_box(13.75, 101.14)      # just inside the east margin
+    assert not build_roads.start_near_box(13.75, 101.16)
+    assert build_roads.start_near_box(13.75, 99.96)       # just inside the west margin
+    assert not build_roads.start_near_box(13.75, 99.94)
+
+
 def test_clip_to_box_keeps_inside_points():
     lon = np.linspace(100.9, 101.2, 61)  # crosses the 101.10 east edge
     lat = np.full_like(lon, 13.75)
@@ -97,6 +124,26 @@ def test_features_distances(tmp_path):
     df = idx.features(np.array([13.76]), np.array([100.51]))
     assert abs(df.loc[0, "road_major_m"] - 1112) / 1112 < 0.05
     assert df.loc[0, "road_any_class"] == 4
+
+
+def test_distance_capped_at_20km(tmp_path):
+    # only class-4 road at lat 13.75; pin ~50 km north
+    p = _write_index(tmp_path, [(np.full(41, 13.75), np.linspace(100.50, 100.52, 41), 4)])
+    df = roads.load_index(p).features(np.array([13.75 + 0.45]), np.array([100.51]))
+    assert df.loc[0, "road_major_m"] == 20000
+    assert df.loc[0, "road_any_m"] == 20000
+    assert df.loc[0, "road_secondary_m"] == 20000
+
+
+def test_chunked_lookup_matches_single_pass(tmp_path, monkeypatch):
+    p = _write_index(tmp_path, [(np.full(41, 13.75), np.linspace(100.50, 100.52, 41), 4)])
+    idx = roads.load_index(p)
+    lat = np.linspace(13.70, 13.80, 7)
+    lon = np.linspace(100.49, 100.53, 7)
+    whole = idx.features(lat, lon)
+    monkeypatch.setattr(roads, "CHUNK", 2)
+    chunked = idx.features(lat, lon)
+    pd.testing.assert_frame_equal(whole, chunked)
 
 
 def test_nan_pin_gives_minus_one(tmp_path):

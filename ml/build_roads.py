@@ -52,21 +52,30 @@ def _haversine_m(lat1, lon1, lat2, lon2):
 
 
 def densify(lat, lon, max_m=MAX_SPACING_M):
-    """Insert linearly interpolated points so no gap exceeds max_m. Endpoints kept."""
+    """Resample a way uniformly by arc length every max_m metres, endpoints kept.
+
+    Dense OSM nodes (5-15 m apart) are thinned to the spacing so that a point
+    count times max_m is a true length.
+    """
     lat = np.asarray(lat, dtype=float)
     lon = np.asarray(lon, dtype=float)
     if len(lat) < 2:
         return lat.copy(), lon.copy()
-    la, lo = lat[:-1], lon[:-1]
-    lb, lo_b = lat[1:], lon[1:]
-    d = _haversine_m(la, lo, lb, lo_b)
-    n = np.maximum(1, np.ceil(d / max_m)).astype(np.int64)
-    seg = np.repeat(np.arange(len(d)), n)
-    starts = np.repeat(np.cumsum(n) - n, n)
-    t = (np.arange(n.sum()) - starts) / np.repeat(n, n)
-    out_lat = la[seg] + t * (lb - la)[seg]
-    out_lon = lo[seg] + t * (lo_b - lo)[seg]
+    d = _haversine_m(lat[:-1], lon[:-1], lat[1:], lon[1:])
+    s = np.concatenate([[0.0], np.cumsum(d)])
+    total = s[-1]
+    targets = np.arange(0.0, total, max_m)
+    out_lat = np.interp(targets, s, lat)
+    out_lon = np.interp(targets, s, lon)
+    if total <= 0.0:
+        return np.array([lat[0], lat[-1]]), np.array([lon[0], lon[-1]])
     return np.append(out_lat, lat[-1]), np.append(out_lon, lon[-1])
+
+
+def start_near_box(lat, lon, margin=0.05):
+    """True if a point lies inside the Bangkok box expanded by margin degrees."""
+    return (BOX_LAT[0] - margin <= lat <= BOX_LAT[1] + margin
+            and BOX_LON[0] - margin <= lon <= BOX_LON[1] + margin)
 
 
 def clip_to_box(lat, lon):
@@ -102,6 +111,9 @@ try:
             if road_class(tags) is None:
                 return
             try:
+                first = next(iter(w.nodes))
+                if not start_near_box(first.lat, first.lon):
+                    return
                 lats = [n.lat for n in w.nodes]
                 lons = [n.lon for n in w.nodes]
             except osmium.InvalidLocationError:

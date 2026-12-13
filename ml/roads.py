@@ -12,6 +12,7 @@ ROAD_FEATURES = ("road_major_m", "road_secondary_m", "road_tertiary_m",
 NO_ROAD_M = 20_000.0      # distance cap; also used when no road of that class exists
 KM_RADIUS_M = 500.0
 POINT_SPACING_M = 25.0
+CHUNK = 50_000            # pins per query batch, keeps memory flat
 
 
 class RoadIndex:
@@ -37,25 +38,38 @@ class RoadIndex:
         lon = np.asarray(lon, dtype=float)
         n = len(lat)
         out = {c: np.full(n, -1.0) for c in ROAD_FEATURES}
-        ok = np.isfinite(lat) & np.isfinite(lon)
-        if ok.any():
-            X = np.radians(np.column_stack([lat[ok], lon[ok]]))
-            out["road_major_m"][ok] = self._nearest_m(4, X)
-            out["road_secondary_m"][ok] = self._nearest_m(3, X)
-            out["road_tertiary_m"][ok] = self._nearest_m(2, X)
-            out["road_any_m"][ok] = np.minimum(self._nearest_m(0, X), NO_ROAD_M)
-            out["road_any_class"][ok] = self._nearest_class(X)
-            out["road_km_500m"][ok] = self._km_within(X)
+        for start in range(0, n, CHUNK):
+            sl = slice(start, min(start + CHUNK, n))
+            part = self._features_chunk(lat[sl], lon[sl])
+            for c in ROAD_FEATURES:
+                out[c][sl] = part[c]
         df = pd.DataFrame(out)
         df["road_any_class"] = df["road_any_class"].astype(np.int64)
         return df
+
+    def _features_chunk(self, lat, lon):
+        out = {c: np.full(len(lat), -1.0) for c in ROAD_FEATURES}
+        ok = np.isfinite(lat) & np.isfinite(lon)
+        if ok.any():
+            X = np.radians(np.column_stack([lat[ok], lon[ok]]))
+            vals = {
+                "road_major_m": self._nearest_m(4, X),
+                "road_secondary_m": self._nearest_m(3, X),
+                "road_tertiary_m": self._nearest_m(2, X),
+                "road_any_m": self._nearest_m(0, X),
+                "road_any_class": self._nearest_class(X),
+                "road_km_500m": self._km_within(X),
+            }
+            for c, v in vals.items():
+                out[c][ok] = v
+        return out
 
     def _nearest_m(self, min_cls, X):
         tree, _ = self._tree(min_cls)
         if tree is None:
             return np.full(len(X), NO_ROAD_M)
         d, _ = tree.query(X, k=1)
-        return d[:, 0] * EARTH_M
+        return np.minimum(d[:, 0] * EARTH_M, NO_ROAD_M)
 
     def _nearest_class(self, X):
         tree, idx = self._tree(0)
