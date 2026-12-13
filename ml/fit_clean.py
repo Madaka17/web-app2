@@ -171,6 +171,7 @@ def apply_denoise(train_all: pd.DataFrame, how: str, price_tol: float) -> tuple[
     fit_mask = train_all["fold"].eq("fit").to_numpy()
     new, report = denoise_targets(train_all.loc[fit_mask], price_tol, how)
     out = train_all.copy()
+    out[TARGET] = out[TARGET].astype(float)
     out.loc[fit_mask, TARGET] = new.to_numpy()
     return out, report
 

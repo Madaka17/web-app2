@@ -38,7 +38,7 @@ from prepare_data import (
     build_training_frame, clean, load_raw, log_ppsqm, split, to_price,
 )
 from estate import ESTATE_TYPES, estate_premium
-from fit_clean import fit_keep_mask
+from fit_clean import HOW_OPTIONS, apply_denoise, fit_keep_mask
 from progress import Progress, model_callbacks
 
 STEPS = [
@@ -350,6 +350,25 @@ def fit_clean_dedupe(environ=None) -> bool:
     raise ValueError(f"OPENPLOT_FIT_CLEAN_DEDUPE must be 0 or 1, got {raw!r}")
 
 
+def fit_denoise(environ=None) -> tuple[str, float] | None:
+    """OPENPLOT_FIT_DENOISE: "<how>:<tol>" (e.g. median:0.10) for fit-label denoising, or None.
+    Unset or empty means off; a bad how, a non-number tol or tol <= 0 is an error."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_FIT_DENOISE") or "").strip()
+    if not raw:
+        return None
+    how, _, tol_raw = raw.partition(":")
+    if how not in HOW_OPTIONS:
+        raise ValueError(f"OPENPLOT_FIT_DENOISE how must be one of {HOW_OPTIONS}, got {raw!r}")
+    try:
+        tol = float(tol_raw)
+    except ValueError:
+        tol = float("nan")
+    if not tol > 0:
+        raise ValueError(f"OPENPLOT_FIT_DENOISE tol must be a number > 0, got {raw!r}")
+    return how, tol
+
+
 def apply_fit_clean(train_all: pd.DataFrame, test: pd.DataFrame,
                     clean_k: float | None, clean_dedupe: bool = True) -> tuple[pd.DataFrame, dict | None]:
     """Drop the flagged fit rows from train_all. None leaves train_all untouched."""
@@ -361,15 +380,20 @@ def apply_fit_clean(train_all: pd.DataFrame, test: pd.DataFrame,
 
 def build_frames(df: pd.DataFrame, with_test: bool = True,
                  progress: Progress | None = None, clean_k: float | None = None,
-                 clean_dedupe: bool = True) -> dict:
+                 clean_dedupe: bool = True,
+                 denoise: tuple[str, float] | None = None) -> dict:
     """Split the cleaned listings and build the fit, validation and (optionally)
     test frames. The shared path for main() and tune_experiment.
 
     With with_test=False the test view is never built; the test rows are still
     split out but nothing downstream sees them. `progress`, when given, reports
-    the two STEPS entries "build fit frame" and "build val/test views"."""
+    the two STEPS entries "build fit frame" and "build val/test views".
+    `denoise` = (how, price_tol) rewrites fit labels after fit-only cleaning; None leaves them."""
     train_all, test = split(df)
     train_all, fit_clean_report = apply_fit_clean(train_all, test, clean_k, clean_dedupe)
+    denoise_report = None
+    if denoise is not None:
+        train_all, denoise_report = apply_denoise(train_all, denoise[0], denoise[1])
     # Comparables for a fit row come from the years before it; for validation
     # and test they come from every year the model was allowed to see. That is
     # what serving does, so it is what the score has to be measured under.
@@ -389,6 +413,7 @@ def build_frames(df: pd.DataFrame, with_test: bool = True,
         "fit_ref": fit_ref,
         "val_frame": app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW],
         "fit_clean": fit_clean_report,
+        "denoise": denoise_report,
     }
     if with_test:
         out["test"] = test
@@ -439,11 +464,15 @@ def main() -> None:
     progress.done()
 
     clean_k = fit_clean_k()
+    denoise = fit_denoise()
     frames = build_frames(df, progress=progress, clean_k=clean_k,
-                          clean_dedupe=fit_clean_dedupe())
+                          clean_dedupe=fit_clean_dedupe(), denoise=denoise)
     fit_clean_report = frames["fit_clean"]
     if fit_clean_report is not None:
         print(f"fit-only cleaning k={clean_k:g}: {fit_clean_report}")
+    denoise_report = frames["denoise"]
+    if denoise_report is not None:
+        print(f"fit-label denoising {denoise[0]}:{denoise[1]}: {denoise_report}")
     train_all, test = frames["train_all"], frames["test"]
     fit_frame, fit_ref, val_frame = frames["fit_frame"], frames["fit_ref"], frames["val_frame"]
     test_views = frames["test_views"]
@@ -587,7 +616,7 @@ def main() -> None:
         "type_weight_power": TYPE_WEIGHT_POWER,
     }, OUT / "ensemble.joblib", compress=3)
 
-    (OUT / "metrics.json").write_text(json.dumps({
+    metrics_doc = {
         "fit_clean": fit_clean_report,
         "protocol": {
             "fit_years": sorted(int(y) for y in fit_frame.year.unique()),
@@ -606,7 +635,11 @@ def main() -> None:
         "features": FEATURES,
         "feature_importance": importance,
         "results": results,
-    }, indent=2, ensure_ascii=False), encoding="utf-8")
+    }
+    if denoise_report is not None:
+        metrics_doc["denoise"] = denoise_report
+    (OUT / "metrics.json").write_text(json.dumps(metrics_doc, indent=2, ensure_ascii=False),
+                                      encoding="utf-8")
 
     print(f"\nsaved {OUT/'ensemble.joblib'}")
     print(f"saved {OUT/'metrics.json'}")

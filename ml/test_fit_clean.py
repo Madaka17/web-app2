@@ -380,3 +380,95 @@ def test_apply_denoise_touches_fit_only():
 def test_bad_how_raises():
     with pytest.raises(ValueError):
         denoise_targets(_rows([20_000]), price_tol=0.1, how="mean")
+
+
+def test_apply_denoise_int_target_no_warning():
+    import warnings
+    fit_rows = _rows([20_000, 22_000, 24_000], posted="2026-11-01")
+    val_rows = _rows([20_000], fold="val").assign(bedrooms=5.0)
+    train_all = pd.concat([fit_rows, val_rows], ignore_index=True)
+    train_all[TARGET] = train_all[TARGET].astype("int64")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out, _ = apply_denoise(train_all, how="median", price_tol=0.6)
+    assert out[TARGET].dtype == np.float64
+    fit_mask = train_all["fold"].eq("fit")
+    assert (out.loc[fit_mask, TARGET] == 1_100_000).all()
+
+
+def test_apply_denoise_does_not_mutate_input():
+    fit_rows = _rows([20_000, 22_000, 24_000], posted="2026-11-01")
+    val_rows = _rows([20_000], fold="val").assign(bedrooms=5.0)
+    train_all = pd.concat([fit_rows, val_rows], ignore_index=True)
+    before = train_all.copy(deep=True)
+    apply_denoise(train_all, how="median", price_tol=0.6)
+    pd.testing.assert_frame_equal(train_all, before)
+
+
+# --- Denoise switch: env parsing, sweep config, wiring in build_frames ---
+
+def test_fit_denoise_env():
+    assert tm.fit_denoise(environ={}) is None
+    assert tm.fit_denoise(environ={"OPENPLOT_FIT_DENOISE": ""}) is None
+    assert tm.fit_denoise(environ={"OPENPLOT_FIT_DENOISE": "median:0.1"}) == ("median", 0.1)
+    assert tm.fit_denoise(environ={"OPENPLOT_FIT_DENOISE": "latest:0.2"}) == ("latest", 0.2)
+    for bad in ("mean:0.1", "median:x", "median:0", "median:-1", "median", "median:nan"):
+        with pytest.raises(ValueError):
+            tm.fit_denoise(environ={"OPENPLOT_FIT_DENOISE": bad})
+
+
+def test_sweep_config_denoise():
+    cfg = sweep.sweep_config(["--denoise"])
+    assert cfg["denoise"] == (("median", 0.05), ("median", 0.10), ("median", 0.20), ("latest", 0.10))
+    assert cfg["ks"] == ()
+    assert cfg["dedupe"] is True
+    assert cfg["out_name"] == "sweep_denoise.json"
+
+
+def test_denoise_label_and_steps():
+    assert sweep.denoise_label("median", 0.1) == "median:0.1"
+    assert sweep.denoise_label("median", 0.05) == "median:0.05"
+    assert sweep.denoise_label("latest", 0.1) == "latest:0.1"
+    assert sweep.sweep_steps((), denoise=(("median", 0.1),)) == [
+        "load + clean",
+        "median:0.1: build frames", "median:0.1: train", "median:0.1: score val",
+    ]
+
+
+def test_best_run_lowest_val_mdape():
+    runs = [{"how": "median", "val_mdape": 12.0}, {"how": "latest", "val_mdape": 11.2},
+            {"how": "median", "val_mdape": 11.9}]
+    assert sweep.best_run(runs)["how"] == "latest"
+
+
+def _stub_split(monkeypatch, train_all, test_frame):
+    monkeypatch.setattr(tm, "split", lambda df: (train_all, test_frame))
+    monkeypatch.setattr(tm, "build_training_frame", lambda rows: rows)
+    monkeypatch.setattr(tm, "build_reference", lambda rows: None)
+    monkeypatch.setattr(tm, "app_views", lambda rows, ref: {tm.PRIMARY_VIEW: rows})
+
+
+def test_build_frames_denoise_wiring(monkeypatch):
+    fit_rows = _rows([20_000, 22_000, 24_000], posted="2026-11-01")
+    val_rows = _rows([20_000], fold="val").assign(bedrooms=5.0)
+    train_all = pd.concat([fit_rows, val_rows], ignore_index=True)
+    _stub_split(monkeypatch, train_all, train_all.iloc[0:0].drop(columns="fold"))
+
+    out = tm.build_frames(train_all, with_test=False, denoise=("median", 0.6))
+
+    assert out["denoise"]["how"] == "median"
+    assert out["denoise"]["fit_rows"] == 3
+    assert (out["fit_frame"][TARGET] == 1_100_000).all()
+    assert out["val_frame"][TARGET].iloc[0] == 1_000_000  # validation is never denoised
+
+
+def test_build_frames_denoise_off_by_default(monkeypatch):
+    fit_rows = _rows([20_000, 22_000, 24_000], posted="2026-11-01")
+    train_all = fit_rows.copy()
+    _stub_split(monkeypatch, train_all, train_all.iloc[0:0].drop(columns="fold"))
+
+    out = tm.build_frames(train_all, with_test=False)
+
+    assert out["denoise"] is None
+    assert out["fit_clean"] is None
+    assert out["fit_frame"][TARGET].tolist() == [1_000_000, 1_100_000, 1_200_000]
