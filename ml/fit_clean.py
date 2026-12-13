@@ -192,16 +192,26 @@ def price_flags(fit: pd.DataFrame, k: float) -> pd.Series:
     return flags
 
 
-def fit_keep_mask(train_all: pd.DataFrame, test: pd.DataFrame, k: float) -> tuple[pd.Series, dict]:
-    """True for every row kept in train_all. Non-fit rows are always kept."""
+def fit_keep_mask(train_all: pd.DataFrame, test: pd.DataFrame, k: float,
+                  dedupe: bool = True) -> tuple[pd.Series, dict]:
+    """True for every row kept in train_all. Non-fit rows are always kept.
+
+    dedupe=False is the label-only variant: same-site reposts and held-out copies are
+    kept, and only the price flags (price_x10, area_unit_x4, outlier) drop rows."""
     fit_mask = train_all["fold"].eq("fit")
     fit = train_all[fit_mask]
     heldout = pd.concat([train_all[~fit_mask], test])
 
-    repost = same_site_reposts(fit)
-    fit1 = fit[~repost]
-    copy = heldout_copies(fit1, heldout)
-    fit2 = fit1[~copy]
+    if dedupe:
+        repost = same_site_reposts(fit)
+        fit1 = fit[~repost]
+        copy = heldout_copies(fit1, heldout)
+        fit2 = fit1[~copy]
+    else:
+        repost = pd.Series(False, index=fit.index)
+        copy = pd.Series(False, index=fit.index)
+        fit1 = fit
+        fit2 = fit
     flags = price_flags(fit2, k)
 
     keep = pd.Series(True, index=train_all.index)
@@ -211,6 +221,7 @@ def fit_keep_mask(train_all: pd.DataFrame, test: pd.DataFrame, k: float) -> tupl
 
     report = {
         "k": k,
+        "dedupe": dedupe,
         "fit_in": int(len(fit)),
         "same_site_repost": int(repost.sum()),
         "heldout_copy": int(copy.sum()),

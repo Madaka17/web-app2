@@ -7,6 +7,7 @@ and validation MdAPE is recorded overall and per collateral type. The test fold
 is never built. The cleaned/uncleaned choice is made on validation only.
 
 Output: OUT/sweep.json = {"runs": [...], "best_k": k-or-null}.
+With --label-only: label-only variant (dedupe off, ks 2.5/3.5/5.0) to OUT/sweep_label.json.
 The data is loaded and cleaned once and reused for every k.
 """
 from __future__ import annotations
@@ -38,6 +39,17 @@ def sweep_steps(ks=CLEAN_KS) -> list[str]:
     return steps
 
 
+LABEL_KS = (2.5, 3.5, 5.0)
+
+
+def sweep_config(argv: list[str]) -> dict:
+    """--label-only: the three fit-only k values with dedupe off (no-clean baseline is in
+    sweep.json already), written to sweep_label.json. Otherwise the full sweep to sweep.json."""
+    if "--label-only" in argv:
+        return {"ks": LABEL_KS, "dedupe": False, "out_name": "sweep_label.json"}
+    return {"ks": CLEAN_KS, "dedupe": True, "out_name": "sweep.json"}
+
+
 def best_k(runs: list[dict]):
     """k of the run with the lowest overall validation MdAPE (None when no-clean wins)."""
     return min(runs, key=lambda r: r["val_mdape"])["k"]
@@ -53,10 +65,11 @@ def score_by_type(types, y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     return out
 
 
-def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progress) -> dict:
+def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progress,
+            dedupe: bool = True) -> dict:
     label = k_label(k)
     progress.start(f"{label}: build frames")
-    frames = tm.build_frames(df, with_test=False, clean_k=k)
+    frames = tm.build_frames(df, with_test=False, clean_k=k, clean_dedupe=dedupe)
     progress.done()
     train_all, fit_frame, val_frame = frames["train_all"], frames["fit_frame"], frames["val_frame"]
     categories = {c: sorted(train_all[c].unique()) for c in CATEGORICAL}
@@ -85,6 +98,7 @@ def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progres
         "weights": {n: float(w) for n, w in weights.items()},
         "fit_clean": frames["fit_clean"],
         "fit_rows": int(len(fit_frame)),
+        "dedupe": dedupe,
     }
     progress.done()
     print(f"{label}: val MdAPE {run['val_mdape']:.2f}%  fit rows {run['fit_rows']:,}", flush=True)
@@ -94,7 +108,8 @@ def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progres
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     OUT.mkdir(parents=True, exist_ok=True)
-    progress = Progress(sweep_steps(CLEAN_KS))
+    cfg = sweep_config(sys.argv[1:])
+    progress = Progress(sweep_steps(cfg["ks"]))
     settings = tm.run_settings()
     tm.build_models(overrides=settings["overrides"])  # validates overrides before loading data
 
@@ -102,10 +117,11 @@ def main() -> None:
     df, _ = clean(load_raw())
     progress.done()
 
-    runs = [run_one(df, k, settings, progress) for k in CLEAN_KS]
+    runs = [run_one(df, k, settings, progress, dedupe=cfg["dedupe"]) for k in cfg["ks"]]
     result = {"runs": runs, "best_k": best_k(runs)}
-    (OUT / "sweep.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"\nbest_k: {result['best_k']}   saved {OUT / 'sweep.json'}")
+    out_path = OUT / cfg["out_name"]
+    out_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"\nbest_k: {result['best_k']}   saved {out_path}")
 
 
 if __name__ == "__main__":

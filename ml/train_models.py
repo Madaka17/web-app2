@@ -338,17 +338,30 @@ def fit_clean_k(environ=None) -> float | None:
     return k
 
 
+def fit_clean_dedupe(environ=None) -> bool:
+    """OPENPLOT_FIT_CLEAN_DEDUPE: True (default) also drops same-site reposts and
+    held-out copies; "0" keeps them (label-only). Unset or empty means True."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_FIT_CLEAN_DEDUPE") or "").strip()
+    if raw in ("", "1"):
+        return True
+    if raw == "0":
+        return False
+    raise ValueError(f"OPENPLOT_FIT_CLEAN_DEDUPE must be 0 or 1, got {raw!r}")
+
+
 def apply_fit_clean(train_all: pd.DataFrame, test: pd.DataFrame,
-                    clean_k: float | None) -> tuple[pd.DataFrame, dict | None]:
+                    clean_k: float | None, clean_dedupe: bool = True) -> tuple[pd.DataFrame, dict | None]:
     """Drop the flagged fit rows from train_all. None leaves train_all untouched."""
     if clean_k is None:
         return train_all, None
-    keep, report = fit_keep_mask(train_all, test, clean_k)
+    keep, report = fit_keep_mask(train_all, test, clean_k, dedupe=clean_dedupe)
     return train_all[keep], report
 
 
 def build_frames(df: pd.DataFrame, with_test: bool = True,
-                 progress: Progress | None = None, clean_k: float | None = None) -> dict:
+                 progress: Progress | None = None, clean_k: float | None = None,
+                 clean_dedupe: bool = True) -> dict:
     """Split the cleaned listings and build the fit, validation and (optionally)
     test frames. The shared path for main() and tune_experiment.
 
@@ -356,7 +369,7 @@ def build_frames(df: pd.DataFrame, with_test: bool = True,
     split out but nothing downstream sees them. `progress`, when given, reports
     the two STEPS entries "build fit frame" and "build val/test views"."""
     train_all, test = split(df)
-    train_all, fit_clean_report = apply_fit_clean(train_all, test, clean_k)
+    train_all, fit_clean_report = apply_fit_clean(train_all, test, clean_k, clean_dedupe)
     # Comparables for a fit row come from the years before it; for validation
     # and test they come from every year the model was allowed to see. That is
     # what serving does, so it is what the score has to be measured under.
@@ -426,7 +439,8 @@ def main() -> None:
     progress.done()
 
     clean_k = fit_clean_k()
-    frames = build_frames(df, progress=progress, clean_k=clean_k)
+    frames = build_frames(df, progress=progress, clean_k=clean_k,
+                          clean_dedupe=fit_clean_dedupe())
     fit_clean_report = frames["fit_clean"]
     if fit_clean_report is not None:
         print(f"fit-only cleaning k={clean_k:g}: {fit_clean_report}")

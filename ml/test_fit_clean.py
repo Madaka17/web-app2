@@ -251,3 +251,50 @@ def test_score_by_type_uses_mdape_per_type():
     out = sweep.score_by_type(types, np.array([100.0, 100.0, 100.0]),
                               np.array([110.0, 90.0, 150.0]))
     assert out == {"a": pytest.approx(10.0), "b": pytest.approx(50.0)}
+
+
+# --- Label-only variant: keep reposts and held-out copies, drop only price flags ---
+
+def test_fit_keep_mask_label_only_keeps_reposts():
+    # Eight identical same-site listings that also match the held-out row, plus one x10 typo.
+    fit = _rows([100_000] * 8 + [1_000_000], project="P", fold="fit")
+    fit = fit.assign(bedrooms=1.0)
+    test = _rows([100_000], district="D1", project=None).drop(columns="fold")
+
+    keep, report = fit_keep_mask(fit, test, k=2.5, dedupe=False)
+
+    assert keep.iloc[:8].all()
+    assert not keep.iloc[8]
+    assert report["same_site_repost"] == 0
+    assert report["heldout_copy"] == 0
+    assert report["price_x10"] == 1
+    assert report["dedupe"] is False
+    assert report["fit_out"] == 8
+
+    # The default (dedupe=True) still drops the reposts and copies.
+    _, default_report = fit_keep_mask(fit, test, k=2.5)
+    assert default_report["dedupe"] is True
+    assert default_report["same_site_repost"] + default_report["heldout_copy"] > 0
+
+
+# --- Label-only switch: env parsing and sweep arguments ---
+
+def test_fit_clean_dedupe_env():
+    assert tm.fit_clean_dedupe(environ={}) is True
+    assert tm.fit_clean_dedupe(environ={"OPENPLOT_FIT_CLEAN_DEDUPE": ""}) is True
+    assert tm.fit_clean_dedupe(environ={"OPENPLOT_FIT_CLEAN_DEDUPE": "1"}) is True
+    assert tm.fit_clean_dedupe(environ={"OPENPLOT_FIT_CLEAN_DEDUPE": "0"}) is False
+    with pytest.raises(ValueError):
+        tm.fit_clean_dedupe(environ={"OPENPLOT_FIT_CLEAN_DEDUPE": "x"})
+
+
+def test_sweep_config_label_only_selects_ks_and_output():
+    label = sweep.sweep_config(["--label-only"])
+    assert label["ks"] == (2.5, 3.5, 5.0)
+    assert label["dedupe"] is False
+    assert label["out_name"] == "sweep_label.json"
+
+    full = sweep.sweep_config([])
+    assert full["ks"] == (None, 2.5, 3.5, 5.0)
+    assert full["dedupe"] is True
+    assert full["out_name"] == "sweep.json"
