@@ -1,0 +1,103 @@
+{
+  "runs": [
+    {
+      "k": null,
+      "val_mdape": 12.87933784724558,
+      "val_mdape_by_type": {
+        "คอนโด": 10.871893101946084,
+        "ทาวน์เฮ้าส์": 15.745252704717668,
+        "ที่ดิน": 30.285608051465317,
+        "บ้านเดี่ยว": 18.89591020752288
+      },
+      "weights": {
+        "CatBoost": 0.3,
+        "LightGBM": 0.55,
+        "XGBoost": 0.15
+      },
+      "fit_clean": null,
+      "fit_rows": 182686
+    },
+    {
+      "k": 2.5,
+      "val_mdape": 14.143204599918125,
+      "val_mdape_by_type": {
+        "คอนโด": 11.94268288370482,
+        "ทาวน์เฮ้าส์": 17.307339617186834,
+        "ที่ดิน": 32.55656736527632,
+        "บ้านเดี่ยว": 20.15163803773217
+      },
+      "weights": {
+        "CatBoost": 0.5,
+        "LightGBM": 0.2,
+        "XGBoost": 0.3
+      },
+      "fit_clean": {
+        "k": 2.5,
+        "fit_in": 182686,
+        "same_site_repost": 24201,
+        "heldout_copy": 23458,
+        "price_x10": 170,
+        "area_unit_x4": 1660,
+        "outlier": 9732,
+        "no_reference_kept": 56,
+        "fit_out": 123465
+      },
+      "fit_rows": 123465
+    },
+    {
+      "k": 3.5,
+      "val_mdape": 13.890298610808308,
+      "val_mdape_by_type": {
+        "คอนโด": 11.735069744039613,
+        "ทาวน์เฮ้าส์": 17.202852010730155,
+        "ที่ดิน": 30.399051270825815,
+        "บ้านเดี่ยว": 20.45653259941895
+      },
+      "weights": {
+        "CatBoost": 0.45,
+        "LightGBM": 0.2,
+        "XGBoost": 0.35
+      },
+      "fit_clean": {
+        "k": 3.5,
+        "fit_in": 182686,
+        "same_site_repost": 24201,
+        "heldout_copy": 23458,
+        "price_x10": 170,
+        "area_unit_x4": 1660,
+        "outlier": 5071,
+        "no_reference_kept": 56,
+        "fit_out": 128126
+      },
+      "fit_rows": 128126
+    },
+    {
+      "k": 5.0,
+      "val_mdape": 13.856993566417103,
+      "val_mdape_by_type": {
+        "คอนโด": 11.739868571278492,
+        "ทาวน์เฮ้าส์": 16.855025235702833,
+        "ที่ดิน": 30.225973565492772,
+        "บ้านเดี่ยว": 19.99100441868577
+      },
+      "weights": {
+        "CatBoost": 0.6,
+        "LightGBM": 0.1,
+        "XGBoost": 0.3
+      },
+      "fit_clean": {
+        "k": 5.0,
+        "fit_in": 182686,
+        "same_site_repost": 24201,
+        "heldout_copy": 23458,
+        "price_x10": 170,
+        "area_unit_x4": 1660,
+        "outlier": 2351,
+        "no_reference_kept": 56,
+        "fit_out": 130846
+      },
+      "fit_rows": 130846
+    }
+  ],
+  "best_k": null
+}

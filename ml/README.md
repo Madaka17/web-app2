@@ -1120,3 +1120,98 @@ run_tune.cmd
 run_final_2026-12.cmd
 python compare_runs.py models_baseline_oct/test_preds.csv.gz models_2026-12/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
 ```
+
+## Fit-only data cleaning (not served)
+
+An experiment on top of the December 2026 snapshot. The served model in
+`models/` is unchanged. Nothing here is deployed. Results are in
+`models_cleaning/`.
+
+### What was done
+
+`fit_clean.py` flags dirty rows in the **fit fold only**. Validation,
+calibration and test rows are never dropped, so the locked test rows are the
+same as in the December comparison. Flagged rows are dropped, never corrected.
+
+| reason | rule |
+|---|---|
+| `price_x10` | log price/sqm is within 0.15 of ±ln 10 away from its reference |
+| `area_unit_x4` | house, townhouse or land, within 0.15 of ±ln 4 (sqwa typed as sqm) |
+| `outlier` | robust z above k: residual / (1.4826 · MAD of residuals per type, floor 0.05) |
+| `same_site_repost` | same site, type, district, rounded area, bedrooms, price within 3%; latest kept |
+| `heldout_copy` | fit row within 3% of a val/cal/test row with the same type, district, rounded area, bedrooms |
+
+The reference is a leave-one-out median of log price/sqm. It is the same
+project when the project has 5 or more other rows, else the 15 nearest pinned
+rows of the same type, else the same sub-district and type with 5 or more other
+rows. Rows with no reference are kept.
+
+Switches: `OPENPLOT_FIT_CLEAN_K` (unset means no cleaning) and
+`OPENPLOT_FIT_CLEAN_DEDUPE` (`0` keeps reposts and held-out copies, the
+"label-only" variant). Model settings are the December ones
+(`models_2026-12/tuned_params.json`).
+
+### Validation sweep
+
+Source: `models_cleaning/sweep.json` and `models_cleaning/sweep_label.json`.
+Validation MdAPE in %, click view.
+
+| variant | k | fit rows | overall | condo | townhouse | land | house |
+|---|---|---:|---:|---:|---:|---:|---:|
+| no cleaning | – | 182,686 | 12.879 | 10.87 | 15.75 | 30.29 | 18.90 |
+| with dedupe | 2.5 | 123,465 | 14.143 | 11.94 | 17.31 | 32.56 | 20.15 |
+| with dedupe | 3.5 | 128,126 | 13.890 | 11.74 | 17.20 | 30.40 | 20.46 |
+| with dedupe | 5 | 130,846 | 13.857 | 11.74 | 16.86 | 30.23 | 19.99 |
+| label-only | 2.5 | 165,700 | 12.872 | 10.91 | 16.35 | 31.06 | 18.92 |
+| label-only | 3.5 | 172,736 | 12.893 | 10.87 | 16.40 | 29.90 | 19.29 |
+| label-only | 5 | 176,543 | 12.932 | 10.79 | 16.11 | 32.14 | 18.95 |
+
+The dedupe variant drops 24,201 same-site reposts and 23,458 held-out copies at
+every k, and it is worse for every type. Copies of the same unit are the
+strongest comparable the model has. Removing them removes information that is
+also present at serve time, because units are often re-listed.
+
+Label-only at k=2.5 drops 165 `price_x10`, 1,702 `area_unit_x4` and 15,119
+`outlier` rows. It had the lowest validation MdAPE, by 0.007 points, which is
+within noise. It was still taken to the test set, because the rule agreed
+before the runs was "lowest validation MdAPE".
+
+### Locked-test comparison
+
+Same October test rows as the December comparison. A = `models_baseline_oct`,
+B = `models_cleaning` (label-only, k=2.5). Source:
+`models_cleaning/compare_vs_oct.json`.
+
+| Slice | Rows | MdAPE A | MdAPE B | Within_10Pct A | Within_10Pct B |
+|---|---:|---:|---:|---:|---:|
+| Overall | 14,075 | 12.05 | 12.17 | 42.7 | 42.7 |
+| Condo (คอนโด) | 9,474 | 10.11 | 10.12 | 49.5 | 49.5 |
+| Townhouse (ทาวน์เฮ้าส์) | 1,580 | 17.03 | 16.66 | 30.8 | 31.4 |
+| Land (ที่ดิน) | 470 | 34.37 | 30.80 | 16.6 | 20.4 |
+| House (บ้านเดี่ยว) | 2,551 | 18.47 | 18.86 | 29.6 | 28.9 |
+
+Against the December model (`models_cleaning/compare_vs_dec.json`, 14,910
+shared rows): overall 12.27 for December against 12.38 cleaned. Condo is 10.37
+against 10.20, townhouse 16.10 against 16.61, land 31.23 against 30.80, and house
+18.28 against 18.91.
+
+### Verdict
+
+The target was overall MdAPE below 12.05% with condo no worse than 10.11%. It
+was **missed**: overall MdAPE is 12.17% and condo is 10.12%. Land and townhouse
+improved over the October baseline, and house got worse. Cleaning the labels
+does not move the error. The remaining error is the asking-price noise between
+listings of the same unit (see "Accuracy target"), not typos. The test fold had
+already been read in the December experiment, so even these figures are
+slightly optimistic.
+
+### How to reproduce
+
+From `ml/`:
+
+```
+run_clean_sweep.cmd
+run_clean_sweep_label.cmd
+run_clean_final.cmd 2.5 label
+python compare_runs.py models_baseline_oct/test_preds.csv.gz models_cleaning/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+```

@@ -1,0 +1,92 @@
+{
+  "runs": [
+    {
+      "k": 2.5,
+      "val_mdape": 12.872283081622076,
+      "val_mdape_by_type": {
+        "คอนโด": 10.908604740660259,
+        "ทาวน์เฮ้าส์": 16.346202136851673,
+        "ที่ดิน": 31.063072762465307,
+        "บ้านเดี่ยว": 18.923044355901013
+      },
+      "weights": {
+        "CatBoost": 0.6,
+        "LightGBM": 0.3,
+        "XGBoost": 0.1
+      },
+      "fit_clean": {
+        "k": 2.5,
+        "dedupe": false,
+        "fit_in": 182686,
+        "same_site_repost": 0,
+        "heldout_copy": 0,
+        "price_x10": 165,
+        "area_unit_x4": 1702,
+        "outlier": 15119,
+        "no_reference_kept": 53,
+        "fit_out": 165700
+      },
+      "fit_rows": 165700,
+      "dedupe": false
+    },
+    {
+      "k": 3.5,
+      "val_mdape": 12.893281661930946,
+      "val_mdape_by_type": {
+        "คอนโด": 10.874213742673607,
+        "ทาวน์เฮ้าส์": 16.40488500554283,
+        "ที่ดิน": 29.896116771758493,
+        "บ้านเดี่ยว": 19.287952343178283
+      },
+      "weights": {
+        "CatBoost": 0.25,
+        "LightGBM": 0.4,
+        "XGBoost": 0.35
+      },
+      "fit_clean": {
+        "k": 3.5,
+        "dedupe": false,
+        "fit_in": 182686,
+        "same_site_repost": 0,
+        "heldout_copy": 0,
+        "price_x10": 165,
+        "area_unit_x4": 1702,
+        "outlier": 8083,
+        "no_reference_kept": 53,
+        "fit_out": 172736
+      },
+      "fit_rows": 172736,
+      "dedupe": false
+    },
+    {
+      "k": 5.0,
+      "val_mdape": 12.932229631849491,
+      "val_mdape_by_type": {
+        "คอนโด": 10.787915198762228,
+        "ทาวน์เฮ้าส์": 16.110651020167943,
+        "ที่ดิน": 32.143747567608955,
+        "บ้านเดี่ยว": 18.94828413083867
+      },
+      "weights": {
+        "CatBoost": 0.3,
+        "LightGBM": 0.45,
+        "XGBoost": 0.25
+      },
+      "fit_clean": {
+        "k": 5.0,
+        "dedupe": false,
+        "fit_in": 182686,
+        "same_site_repost": 0,
+        "heldout_copy": 0,
+        "price_x10": 165,
+        "area_unit_x4": 1702,
+        "outlier": 4276,
+        "no_reference_kept": 53,
+        "fit_out": 176543
+      },
+      "fit_rows": 176543,
+      "dedupe": false
+    }
+  ],
+  "best_k": 2.5
+}
