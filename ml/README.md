@@ -1250,9 +1250,10 @@ test prices stay the raw asking price. The switch is `OPENPLOT_FIT_DENOISE`
 
 Source: `models_denoise/sweep_denoise.json`. Validation MdAPE in %, click view,
 182,686 fit rows in every run. The no-cleaning row is from
-`models_cleaning/sweep.json` (same code path and settings).
+`models_cleaning/sweep.json` (same code path and settings; ensemble weights
+are re-picked on validation in every run).
 
-| variant | rows in copy clusters | clusters | median price change | overall | condo | townhouse | land | house |
+| variant | rows in copy clusters | clusters | median absolute price change | overall | condo | townhouse | land | house |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | no denoising | – | – | – | **12.879** | 10.87 | 15.75 | 30.29 | 18.90 |
 | median, 5% | 62,832 | 25,597 | 1.00% | 12.949 | 10.99 | 15.84 | 29.70 | 19.07 |
@@ -1266,8 +1267,8 @@ No variant beat the no-denoising baseline on validation. Overall MdAPE rose as
 the clusters got wider (12.949, 12.967, 13.013). Following the rule agreed
 before the run, the test set was **not** scored and no final model was trained.
 
-Copies of one unit were already close in price: the median change to a
-clustered row's price was 1 to 2%. Averaging them therefore removes little
+Copies of one unit were already close in price: the median absolute change to
+a clustered row's price was 0.9 to 2.2%. Averaging them therefore removes little
 noise. A possible explanation for the small loss, not tested, is that the
 models already average copies through the project and nearest-neighbour
 comparables, and the smoothing removes real differences between similar units
