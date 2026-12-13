@@ -1167,9 +1167,10 @@ Validation MdAPE in %, click view.
 | label-only | 5 | 176,543 | 12.932 | 10.79 | 16.11 | 32.14 | 18.95 |
 
 The dedupe variant drops 24,201 same-site reposts and 23,458 held-out copies at
-every k, and it is worse for every type. Copies of the same unit are the
-strongest comparable the model has. Removing them removes information that is
-also present at serve time, because units are often re-listed.
+every k. It is worse overall at every k, and worse for condo, townhouse and
+house at every k (land is mixed: 32.56, 30.40 and 30.23 against 30.29). A
+possible explanation, not tested: copies of the same unit are the strongest
+comparable the model has, and re-listed units also have them at serve time.
 
 Label-only at k=2.5 drops 165 `price_x10`, 1,702 `area_unit_x4` and 15,119
 `outlier` rows. It had the lowest validation MdAPE, by 0.007 points, which is
@@ -1199,9 +1200,11 @@ against 10.20, townhouse 16.10 against 16.61, land 31.23 against 30.80, and hous
 
 The target was overall MdAPE below 12.05% with condo no worse than 10.11%. It
 was **missed**: overall MdAPE is 12.17% and condo is 10.12%. Land and townhouse
-improved over the October baseline, and house got worse. Cleaning the labels
-does not move the error. The remaining error is the asking-price noise between
-listings of the same unit (see "Accuracy target"), not typos. The test fold had
+improved over the October baseline and house got worse, but these are small
+samples (470 land and 1,580 townhouse rows) and within noise. Cleaning the labels
+does not move the error. This is consistent with the remaining error being the
+asking-price noise between listings of the same unit (see "Accuracy target")
+rather than typos. The test fold had
 already been read in the December experiment, so even these figures are
 slightly optimistic.
 
@@ -1214,4 +1217,8 @@ run_clean_sweep.cmd
 run_clean_sweep_label.cmd
 run_clean_final.cmd 2.5 label
 python compare_runs.py models_baseline_oct/test_preds.csv.gz models_cleaning/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+python compare_runs.py models_2026-12/test_preds.csv.gz models_cleaning/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
 ```
+
+`compare_runs.py` writes `compare.json` next to the second file. After each
+command it was renamed by hand to `compare_vs_oct.json` and `compare_vs_dec.json`.
