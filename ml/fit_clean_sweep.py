@@ -23,7 +23,8 @@ import numpy as np
 import pandas as pd
 
 import train_models as tm
-from prepare_data import CATEGORICAL, FEATURES, ROADS_PATH, TARGET, clean, load_raw, log_ppsqm
+from prepare_data import (CATEGORICAL, FEATURES, ROADS_PATH, STALE_FEATURE, TARGET, clean,
+                          load_raw, log_ppsqm)
 from progress import Progress
 
 CLEAN_KS = (None, 2.5, 3.5, 5.0)
@@ -42,11 +43,14 @@ def denoise_label(how: str, tol: float) -> str:
     return f"{how}:{tol}"
 
 
-def sweep_steps(ks=CLEAN_KS, denoise=(), roads=False) -> list[str]:
+def sweep_steps(ks=CLEAN_KS, denoise=(), roads=False, stale=(), stale_feature=False) -> list[str]:
     if roads:
         labels = ["roads"]
+    elif stale_feature:
+        labels = ["stale-feature"]
     else:
-        labels = [k_label(k) for k in ks] + [denoise_label(how, tol) for how, tol in denoise]
+        labels = ([k_label(k) for k in ks] + [denoise_label(how, tol) for how, tol in denoise]
+                  + [stale_label(d) for d in stale])
     steps = ["load + clean"]
     for label in labels:
         steps += [f"{label}: build frames", f"{label}: train", f"{label}: score val"]
@@ -54,22 +58,32 @@ def sweep_steps(ks=CLEAN_KS, denoise=(), roads=False) -> list[str]:
 
 
 LABEL_KS = (2.5, 3.5, 5.0)
+STALE_DAYS = (365, 730)
+
+
+def stale_label(days: int) -> str:
+    return f"stale>{days}d"
 
 
 def sweep_config(argv: list[str]) -> dict:
     """--label-only: the three fit-only k values with dedupe off (no-clean baseline is in
     sweep.json already), written to sweep_label.json. --denoise: the denoise variants with
-    no cleaning, written to sweep_denoise.json. Otherwise the full sweep to sweep.json."""
+    no cleaning, written to sweep_denoise.json. --stale: fit-only drops of listings older
+    than STALE_DAYS, to sweep_stale.json. --stale-feature: listing age and source as features,
+    to sweep_stale_feature.json. Otherwise the full sweep to sweep.json."""
+    base = {"ks": (), "dedupe": True, "denoise": (), "roads": False, "stale": (),
+            "stale_feature": False}
     if "--roads" in argv:
-        return {"ks": (), "dedupe": True, "denoise": (), "roads": True,
-                "out_name": "sweep_roads.json"}
+        return {**base, "roads": True, "out_name": "sweep_roads.json"}
+    if "--stale" in argv:
+        return {**base, "stale": STALE_DAYS, "out_name": "sweep_stale.json"}
+    if "--stale-feature" in argv:
+        return {**base, "stale_feature": True, "out_name": "sweep_stale_feature.json"}
     if "--label-only" in argv:
-        return {"ks": LABEL_KS, "dedupe": False, "denoise": (), "roads": False,
-                "out_name": "sweep_label.json"}
+        return {**base, "ks": LABEL_KS, "dedupe": False, "out_name": "sweep_label.json"}
     if "--denoise" in argv:
-        return {"ks": (), "dedupe": True, "denoise": DENOISE_VARIANTS, "roads": False,
-                "out_name": "sweep_denoise.json"}
-    return {"ks": CLEAN_KS, "dedupe": True, "denoise": (), "roads": False, "out_name": "sweep.json"}
+        return {**base, "denoise": DENOISE_VARIANTS, "out_name": "sweep_denoise.json"}
+    return {**base, "ks": CLEAN_KS, "out_name": "sweep.json"}
 
 
 def best_k(runs: list[dict]):
@@ -94,13 +108,15 @@ def score_by_type(types, y_true: np.ndarray, y_pred: np.ndarray) -> dict:
 
 def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progress,
             dedupe: bool = True, denoise: tuple[str, float] | None = None,
-            label: str | None = None) -> dict:
+            label: str | None = None, stale_days: int | None = None) -> dict:
     """Train and score one variant. denoise=(how, tol) runs with no cleaning (k must be None)
-    and records the denoise report instead of the fit_clean report."""
+    and records the denoise report instead of the fit_clean report. stale_days drops fit
+    rows listed more than that many days before their scrape."""
     if label is None:
         label = k_label(k) if denoise is None else denoise_label(*denoise)
     progress.start(f"{label}: build frames")
-    frames = tm.build_frames(df, with_test=False, clean_k=k, clean_dedupe=dedupe, denoise=denoise)
+    frames = tm.build_frames(df, with_test=False, clean_k=k, clean_dedupe=dedupe, denoise=denoise,
+                             stale_days=stale_days)
     progress.done()
     train_all, fit_frame, val_frame = frames["train_all"], frames["fit_frame"], frames["val_frame"]
     categories = {c: sorted(train_all[c].unique()) for c in CATEGORICAL}
@@ -127,6 +143,8 @@ def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progres
         "val_mdape_by_type": score_by_type(val_frame["collateral_type"].to_numpy(), y_val, ens),
         "weights": {n: float(w) for n, w in weights.items()},
         "fit_rows": int(len(fit_frame)),
+        "stale_days": stale_days,
+        "stale": frames["stale"],
     }
     if denoise is None:
         run = {"k": k, **common, "fit_clean": frames["fit_clean"], "dedupe": dedupe}
@@ -145,8 +163,17 @@ def main() -> None:
         print("--roads needs OPENPLOT_ROADS set to the road index .npz "
               "(run_roads_sweep.cmd sets it)", file=sys.stderr)
         sys.exit(2)
+    if (cfg["stale"] or cfg["stale_feature"]) and not ROADS_PATH:
+        print("--stale and --stale-feature need OPENPLOT_ROADS set to the road index .npz "
+              "(run_stale_sweep.cmd sets it)", file=sys.stderr)
+        sys.exit(2)
+    if cfg["stale_feature"] and not STALE_FEATURE:
+        print("--stale-feature needs OPENPLOT_STALE_FEATURE=1 (run_stale_sweep.cmd sets it "
+              "for this step)", file=sys.stderr)
+        sys.exit(2)
     OUT.mkdir(parents=True, exist_ok=True)
-    progress = Progress(sweep_steps(cfg["ks"], cfg["denoise"], cfg["roads"]))
+    progress = Progress(sweep_steps(cfg["ks"], cfg["denoise"], cfg["roads"],
+                                    stale=cfg["stale"], stale_feature=cfg["stale_feature"]))
     settings = tm.run_settings()
     tm.build_models(overrides=settings["overrides"])  # validates overrides before loading data
 
@@ -162,6 +189,15 @@ def main() -> None:
         run["roads"] = ROADS_PATH
         result = {"runs": [run], "best": run}
         summary = "best: roads"
+    elif cfg["stale_feature"]:
+        run = run_one(df, None, settings, progress, dedupe=cfg["dedupe"], label="stale-feature")
+        result = {"runs": [run], "best": run}
+        summary = "best: stale-feature"
+    elif cfg["stale"]:
+        runs = [run_one(df, None, settings, progress, dedupe=cfg["dedupe"], stale_days=d,
+                        label=stale_label(d)) for d in cfg["stale"]]
+        result = {"runs": runs, "best": best_run(runs)}
+        summary = f"best: {stale_label(result['best']['stale_days'])}"
     elif cfg["denoise"]:
         result = {"runs": runs, "best": best_run(runs)}
         summary = f"best: {denoise_label(result['best']['how'], result['best']['price_tol'])}"

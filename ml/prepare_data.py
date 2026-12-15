@@ -69,12 +69,21 @@ if ROADS_PATH:
     import roads
     ROAD_COLS = roads.ROAD_FEATURES
 
+# Stale listings (asked long ago, never sold): OPENPLOT_STALE_FEATURE=1 adds listing age
+# and source as model features. Unset, FEATURES is unchanged.
+STALE_FEATURE = os.environ.get("OPENPLOT_STALE_FEATURE", "") == "1"
+STALE_COLS: tuple = ("listing_age_d", "source") if STALE_FEATURE else ()
+# The app prices every listing as a fresh ddproperty listing.
+SERVE_SOURCE = "ddproperty"
+
 # Listing types the app prices. Shops, warehouses, hotels etc. are dropped.
 PROPERTY_TYPES = ("คอนโด", "บ้านเดี่ยว", "ทาวน์เฮ้าส์", "ที่ดิน")
 # Each site labels the same four types differently.
 TYPE_ALIASES = {"บ้าน": "บ้านเดี่ยว", "ทาวน์โฮม": "ทาวน์เฮ้าส์"}
 
 CATEGORICAL = ["collateral_type", "province", "district", "sub_district"]
+if STALE_FEATURE:
+    CATEGORICAL.append("source")
 # Hipflat list pages carry no sub-district; its rows fall back to the district.
 NO_SUBDISTRICT = "ไม่ระบุ"
 # Everything below is derived in add_features(); none of it is a raw column.
@@ -128,7 +137,9 @@ EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
 # Read from the listing text (text_facts): plot size in wa, floors, corner.
 EXTRA_V3 = ("land_sqwa", "floors", "corner")
 # The served feature list: every model is trained and predicted on this, and the bundle records it.
-FEATURES = BASE_FEATURES + list(EXTRA_V2) + list(ROAD_COLS)
+# "source" is already in BASE_FEATURES when STALE_FEATURE (it joins CATEGORICAL), so skip it here.
+FEATURES = BASE_FEATURES + list(EXTRA_V2) + list(ROAD_COLS) + [
+    c for c in STALE_COLS if c not in BASE_FEATURES]
 TARGET = "appraisal_value"
 
 # Appraisals below this are data-entry noise (the raw min is 0.01 THB).
@@ -314,6 +325,13 @@ def dedupe_near(df: pd.DataFrame, price_tol: float = NEAR_DUP_PRICE_TOL) -> pd.D
     return df.iloc[np.flatnonzero(keep)]
 
 
+def listing_age_days(snapshot: pd.Series, posted: pd.Series) -> pd.Series:
+    """Days from the posting date to the scrape that saw the listing, floored at 0.
+    NaN where the posting date is missing. snapshot is "YYYY-MM-DD"; posted is UTC."""
+    age = (pd.to_datetime(snapshot, utc=True) - posted).dt.days.astype(float)
+    return age.clip(lower=0)
+
+
 def load_raw() -> pd.DataFrame:
     cols = ["project_name", "property_type", "bedrooms", "bathrooms", "area_sqm", "price_thb",
             "sub_district", "district", "province", "date_posted", "latitude", "longitude",
@@ -361,6 +379,7 @@ def load_raw() -> pd.DataFrame:
     date = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
     df = df[date.notna()]
     year = (date[date.notna()].dt.year + 543).astype(int)
+    posted = date[date.notna()]
     out = pd.DataFrame({
         "collateral_type": df["property_type"],
         "province": df["province"],
@@ -389,7 +408,9 @@ def load_raw() -> pd.DataFrame:
         "source": df["source"],
         # Scrape date of the folder the row came from; drives recency weighting.
         "snapshot": df["snapshot"],
-        "posted": date[date.notna()],
+        "posted": posted,
+        # Days the listing had been up when it was scraped (0 = posted that day or later).
+        "listing_age_d": listing_age_days(df["snapshot"], posted),
         TARGET: df["price_thb"],
     })
     out.attrs["dropped_near_dup"] = dropped_near
@@ -862,7 +883,11 @@ def mask_optional(df: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
 
 def form_view(df: pd.DataFrame) -> pd.DataFrame:
     """The rows as the web form would describe them, for an honest app score."""
-    return df.assign(**{c: np.nan for c in FORM_HIDDEN})
+    out = df.assign(**{c: np.nan for c in FORM_HIDDEN})
+    if STALE_FEATURE:
+        # The form has no posting date: every app listing is a fresh ddproperty listing.
+        out = out.assign(listing_age_d=0.0, source=SERVE_SOURCE)
+    return out
 
 
 if __name__ == "__main__":

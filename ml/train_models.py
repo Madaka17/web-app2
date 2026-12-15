@@ -33,7 +33,7 @@ from xgboost import XGBRegressor
 from sklearn.neighbors import BallTree
 
 from prepare_data import (
-    CATEGORICAL, FEATURES, FOLD_FRACTIONS, FOLD_SEED, TARGET, TEST_YEARS, UNKNOWN,
+    CATEGORICAL, FEATURES, FOLD_FRACTIONS, FOLD_SEED, STALE_FEATURE, TARGET, TEST_YEARS, UNKNOWN,
     add_features, build_reference, form_view,
     build_training_frame, clean, load_raw, log_ppsqm, split, to_price,
 )
@@ -369,6 +369,36 @@ def fit_denoise(environ=None) -> tuple[str, float] | None:
     return how, tol
 
 
+def fit_stale_drop(environ=None) -> int | None:
+    """OPENPLOT_STALE_DROP: drop fit rows listed more than this many days before their scrape.
+    Unset or empty means off; anything that is not a whole number > 0 is an error."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_STALE_DROP") or "").strip()
+    if not raw:
+        return None
+    try:
+        days = int(raw)
+    except ValueError:
+        days = 0
+    if days <= 0:
+        raise ValueError(f"OPENPLOT_STALE_DROP must be a whole number of days > 0, got {raw!r}")
+    return days
+
+
+def apply_stale_drop(train_all: pd.DataFrame, days: int) -> tuple[pd.DataFrame, dict]:
+    """Drop fit rows whose listing is older than `days` at scrape time. Rows with no age
+    (NaN) are kept; val, cal and test rows are never touched."""
+    stale = (train_all["fold"] == "fit") & (train_all["listing_age_d"] > days)
+    dropped = train_all[stale]
+    report = {
+        "days": days,
+        "dropped": int(len(dropped)),
+        "dropped_by_source": {str(s): int(n) for s, n in dropped["source"].value_counts().items()},
+        "fit_rows_left": int(((train_all["fold"] == "fit") & ~stale).sum()),
+    }
+    return train_all[~stale], report
+
+
 def apply_fit_clean(train_all: pd.DataFrame, test: pd.DataFrame,
                     clean_k: float | None, clean_dedupe: bool = True) -> tuple[pd.DataFrame, dict | None]:
     """Drop the flagged fit rows from train_all. None leaves train_all untouched."""
@@ -381,19 +411,24 @@ def apply_fit_clean(train_all: pd.DataFrame, test: pd.DataFrame,
 def build_frames(df: pd.DataFrame, with_test: bool = True,
                  progress: Progress | None = None, clean_k: float | None = None,
                  clean_dedupe: bool = True,
-                 denoise: tuple[str, float] | None = None) -> dict:
+                 denoise: tuple[str, float] | None = None,
+                 stale_days: int | None = None) -> dict:
     """Split the cleaned listings and build the fit, validation and (optionally)
     test frames. The shared path for main() and tune_experiment.
 
     With with_test=False the test view is never built; the test rows are still
     split out but nothing downstream sees them. `progress`, when given, reports
     the two STEPS entries "build fit frame" and "build val/test views".
-    `denoise` = (how, price_tol) rewrites fit labels after fit-only cleaning; None leaves them."""
+    `denoise` = (how, price_tol) rewrites fit labels after fit-only cleaning; None leaves them.
+    `stale_days` drops fit rows listed more than that many days before their scrape."""
     train_all, test = split(df)
     train_all, fit_clean_report = apply_fit_clean(train_all, test, clean_k, clean_dedupe)
     denoise_report = None
     if denoise is not None:
         train_all, denoise_report = apply_denoise(train_all, denoise[0], denoise[1])
+    stale_report = None
+    if stale_days is not None:
+        train_all, stale_report = apply_stale_drop(train_all, stale_days)
     # Comparables for a fit row come from the years before it; for validation
     # and test they come from every year the model was allowed to see. That is
     # what serving does, so it is what the score has to be measured under.
@@ -414,6 +449,7 @@ def build_frames(df: pd.DataFrame, with_test: bool = True,
         "val_frame": app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW],
         "fit_clean": fit_clean_report,
         "denoise": denoise_report,
+        "stale": stale_report,
     }
     if with_test:
         out["test"] = test
@@ -465,14 +501,19 @@ def main() -> None:
 
     clean_k = fit_clean_k()
     denoise = fit_denoise()
+    stale_days = fit_stale_drop()
     frames = build_frames(df, progress=progress, clean_k=clean_k,
-                          clean_dedupe=fit_clean_dedupe(), denoise=denoise)
+                          clean_dedupe=fit_clean_dedupe(), denoise=denoise,
+                          stale_days=stale_days)
     fit_clean_report = frames["fit_clean"]
     if fit_clean_report is not None:
         print(f"fit-only cleaning k={clean_k:g}: {fit_clean_report}")
     denoise_report = frames["denoise"]
     if denoise_report is not None:
         print(f"fit-label denoising {denoise[0]}:{denoise[1]}: {denoise_report}")
+    stale_report = frames["stale"]
+    if stale_report is not None:
+        print(f"stale drop over {stale_days} days: {stale_report}")
     train_all, test = frames["train_all"], frames["test"]
     fit_frame, fit_ref, val_frame = frames["fit_frame"], frames["fit_ref"], frames["val_frame"]
     test_views = frames["test_views"]
@@ -638,6 +679,10 @@ def main() -> None:
     }
     if denoise_report is not None:
         metrics_doc["denoise"] = denoise_report
+    if stale_days is not None:
+        metrics_doc["stale_drop"] = stale_report
+    if STALE_FEATURE:
+        metrics_doc["stale_feature"] = True
     (OUT / "metrics.json").write_text(json.dumps(metrics_doc, indent=2, ensure_ascii=False),
                                       encoding="utf-8")
 
