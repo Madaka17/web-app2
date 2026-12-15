@@ -1390,3 +1390,52 @@ python compare_runs.py models_2026-12/test_preds.csv.gz models_roads/test_preds.
 
 `compare_runs.py` writes `compare.json` next to the second file. After each command
 it was renamed by hand to `compare_vs_oct.json` and `compare_vs_dec.json`.
+
+## Fresh-scrape check and stale listings (not served)
+
+### Fresh scrape, 2026-12-15
+
+`score_fresh.py` (launcher `run_score_fresh.cmd <folder> <date>`) scores served bundles on
+listing ids that appear in neither the October nor the December data. A scrape of the top
+pages of every job (`Data/scrape_2026-12-15`, 74k listings) gave only 1,258 unseen ids.
+After cleaning, 553 of them have a pin. MdAPE on the click view, with 95% bootstrap intervals:
+
+| subset | October | December | roads | hybrid (condo from October, rest from roads) |
+|---|---|---|---|---|
+| all 553 | 14.57 [12.87-16.50] | 13.71 [12.41-15.44] | 13.87 [12.32-15.29] | 13.87 [12.14-15.46] |
+| 235 that are not reposts of older units | 19.54 [17.92-22.56] | 18.87 [16.43-21.22] | 18.26 [16.25-20.97] | 18.62 [16.25-20.81] |
+
+The hybrid beats October by 0.70 points, with a paired interval of -0.18 to +1.96.
+No difference between the models is significant at this sample size. The second row matters
+more. On units the models have never seen in any form, the error is about 18-19%. The
+roughly 12% on the locked test is helped by reposts of training units. Results:
+`models_fresh/fresh_score.json`.
+
+### Stale listings
+
+An error breakdown of the roads model's test predictions (`models_roads/error_analysis.json`)
+found baania rows much worse than the other sites (condo 15.0% against 10.0% on
+ddproperty, with a median bias of -7%). Same-unit groups across sites show baania prices in
+line with the others (median ratio 0.96-1.06). What differs is age. 93% of baania rows, and
+about half of dotproperty rows, were created more than a year before their scrape. The two
+other sites date a listing by its last bump (ddproperty) or not at all (hipflat). On the
+locked test, rows created more than a year earlier score 17.54% against 12.03% for the rest.
+
+Two switches were tried on validation, both with the road features (reference: roads, 12.88).
+
+| variant | switch | fit rows | val MdAPE | condo | townhouse | land | house |
+|---|---|---|---|---|---|---|---|
+| roads (reference) | none | 182,686 | 12.88 | 10.83 | 15.91 | 29.18 | 18.69 |
+| drop fit rows older than 365 days | `OPENPLOT_STALE_DROP=365` | 72,810 | 13.58 | 11.25 | 17.69 | 29.98 | 19.79 |
+| drop fit rows older than 730 days | `OPENPLOT_STALE_DROP=730` | 83,995 | 13.41 | 11.17 | 16.59 | 28.30 | 20.33 |
+| listing age and source as features, served as a fresh ddproperty listing | `OPENPLOT_STALE_FEATURE=1` | 182,686 | 12.93 | 10.91 | 16.14 | 31.08 | 18.70 |
+
+None beat the reference, so the test was not scored. Dropping the old rows removes 55-60% of
+the fit rows, and the lost volume costs more than their noise. The feature variant is within
+0.05 points overall but worse for condos. Judged on the full validation fold, which still
+contains old listings, pricing everything as fresh cannot win. Serving the feature variant
+would also need `api.py` to add `listing_age_d` and `source` to the request frame and to read
+categories from the bundle.
+
+From `ml/`: `run_stale_sweep.cmd`, then `run_stale_final.cmd drop <days>` or
+`run_stale_final.cmd feature` (outputs `models_stale_drop/` or `models_stale_feature/`).
