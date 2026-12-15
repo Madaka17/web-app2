@@ -43,9 +43,11 @@ def filter_new(fresh_dir: Path, old_dirs: list[Path], out_dir: Path) -> dict[str
             n_fresh = len(fresh)
             new = fresh[~fresh["listing_id"].isin(seen)]
             new = new.drop_duplicates(subset="listing_id", keep="last")
-        else:
+        elif template is not None:
             n_fresh = 0
-            new = template.iloc[0:0] if template is not None else pd.DataFrame(columns=["listing_id"])
+            new = template.iloc[0:0]
+        else:
+            raise FileNotFoundError(f"no {src} listings in the fresh folder or any old folder")
         new.to_csv(out_dir / name, index=False, encoding="utf-8-sig")
         report[src] = {"fresh": int(n_fresh), "new": int(len(new))}
         print(f"  {src}: fresh={n_fresh} new={len(new)}", flush=True)
@@ -106,6 +108,26 @@ def paired_diff_ci(actual, pred_a, pred_b, n_boot: int = 1000,
     return (float(d), float(np.percentile(diffs, 2.5)), float(np.percentile(diffs, 97.5)))
 
 
+DIFF_NOTE = "diff = MdAPE(ref) - MdAPE(name); positive means name beats ref"
+
+
+def _nan_to_none(obj):
+    if isinstance(obj, dict):
+        return {k: _nan_to_none(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_nan_to_none(v) for v in obj]
+    if isinstance(obj, (float, np.floating)) and np.isnan(obj):
+        return None
+    return obj
+
+
+def _check_fresh_date(fresh_date: str, extra: list[str], scrape_date: str) -> None:
+    taken = [scrape_date] + [e.partition("|")[2].strip() for e in extra if "|" in e]
+    if fresh_date in taken:
+        raise SystemExit(f"--fresh-date {fresh_date} is already a scrape date of the "
+                         f"training data ({', '.join(taken)}); pick a new fresh folder date")
+
+
 def _group_summary(g: pd.DataFrame, models: list[str], ref: str, seed: int) -> dict:
     actual = g["actual"].to_numpy(dtype=float)
     out: dict = {"n": int(len(g))}
@@ -126,7 +148,7 @@ def _group_summary(g: pd.DataFrame, models: list[str], ref: str, seed: int) -> d
 
 
 def summarize(frame: pd.DataFrame, models: list[str], ref: str) -> dict:
-    res = {"overall": _group_summary(frame, models, ref, seed=0)}
+    res = {"diff_note": DIFF_NOTE, "overall": _group_summary(frame, models, ref, seed=0)}
     for t in pd.unique(frame["collateral_type"]):
         g = frame[frame["collateral_type"] == t]
         res[t] = _group_summary(g, models, ref, seed=0)
@@ -158,10 +180,12 @@ def _fmt_ci(d: dict) -> str:
 
 
 def _print_table(title: str, summary: dict, names: list[str]) -> None:
-    print(f"\n== {title} ==", flush=True)
+    print(f"\n== {title} ==  ({DIFF_NOTE})", flush=True)
     header = ["group", "n"] + names
     print(" | ".join(header), flush=True)
     for key, grp in summary.items():
+        if not isinstance(grp, dict):
+            continue
         row = [str(key), str(grp["n"])] + [_fmt_ci(grp[nm]) for nm in names]
         print(" | ".join(row), flush=True)
 
@@ -189,32 +213,53 @@ def main(argv: list[str] | None = None) -> int:
     if mapping and not args.hybrid_default:
         ap.error("--hybrid-default is required when --hybrid is given")
     ref = args.ref or names[0]
-    n_steps = 4 + len(names)
+    n_steps = 5 + len(names)
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
 
-    print(f"STEP 1/{n_steps} filter: keeping listings not seen in old folders", flush=True)
-    report = filter_new(args.fresh_dir, args.old_dir, out / "fresh_new")
-
-    os.environ["OPENPLOT_EXTRA_DATA"] = ";".join(
-        list(args.extra) + [f"{out / 'fresh_new'}|{args.fresh_date}"])
-    from prepare_data import TARGET, clean, load_raw
+    # prepare_data reads OPENPLOT_EXTRA_DATA at import, so set it before importing it.
+    os.environ["OPENPLOT_EXTRA_DATA"] = ";".join(args.extra)
+    import prepare_data as pdmod
     from fit_clean import heldout_copies
 
-    print(f"STEP 2/{n_steps} load and clean the full dataset", flush=True)
+    _check_fresh_date(args.fresh_date, list(args.extra), pdmod.SCRAPE_DATE)
+
+    print(f"STEP 1/{n_steps} filter: keeping listings not seen in old folders", flush=True)
+    fresh_new = out / "fresh_new"
+    report = filter_new(args.fresh_dir, args.old_dir, fresh_new)
+
+    fresh_entry = f"{fresh_new}|{args.fresh_date}"
+    os.environ["OPENPLOT_EXTRA_DATA"] = ";".join(list(args.extra) + [fresh_entry])
+    saved_extra = pdmod.EXTRA_DATA
+    pdmod.EXTRA_DATA = pdmod._parse_extra_data(os.environ["OPENPLOT_EXTRA_DATA"])
+    TARGET, clean, load_raw = pdmod.TARGET, pdmod.clean, pdmod.load_raw
+
+    print(f"STEP 2/{n_steps} load and clean the full dataset with the fresh folder", flush=True)
     df, _ = clean(load_raw())
     fresh = df[df["snapshot"] == args.fresh_date]
-    old = df[df["snapshot"] != args.fresh_date]
     fresh = fresh[fresh["latitude"].notna()]
-    print(f"  fresh rows with a pin: {len(fresh)} | older rows: {len(old)}", flush=True)
+    print(f"  fresh rows with a pin: {len(fresh)}", flush=True)
     for t, n in fresh["collateral_type"].value_counts().items():
         print(f"    {t}: {n}", flush=True)
 
-    print(f"STEP 3/{n_steps} match fresh rows against older rows (reposts)", flush=True)
+    # The joint load above dedupes fresh against old and can drop the old copy of a
+    # repost, so reload the older rows alone to see every row a fresh listing repeats.
+    print(f"STEP 3/{n_steps} reload older rows without the fresh folder", flush=True)
+    fresh_resolved = fresh_new.resolve()
+    try:
+        pdmod.EXTRA_DATA = tuple(e for e in saved_extra
+                                 if Path(e[0]).resolve() != fresh_resolved)
+        old, _ = clean(load_raw())
+    finally:
+        pdmod.EXTRA_DATA = saved_extra
+    old = old[old["snapshot"] != args.fresh_date]
+    print(f"  older rows: {len(old)}", flush=True)
+
+    print(f"STEP 4/{n_steps} match fresh rows against older rows (reposts)", flush=True)
     copy_of_old = heldout_copies(fresh, old)
 
     preds: dict[str, pd.Series] = {}
-    for i, name in enumerate(names, start=4):
+    for i, name in enumerate(names, start=5):
         print(f"STEP {i}/{n_steps} score bundle {name}", flush=True)
         preds[name] = score_bundle(bundles[name], fresh).reindex(fresh.index)
 
@@ -250,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
         "not_copies": not_copies,
     }
     with open(out / "fresh_score.json", "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2, ensure_ascii=False)
+        json.dump(_nan_to_none(result), fh, indent=2, ensure_ascii=False)
 
     _print_table("all rows", all_summary, model_names)
     _print_table("excluding reposts", not_copies, model_names)

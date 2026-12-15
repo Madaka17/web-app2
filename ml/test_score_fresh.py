@@ -51,6 +51,33 @@ def test_filter_new_missing_source_writes_header(tmp_path):
     assert len(written) == 0
 
 
+def test_filter_new_missing_source_everywhere_raises(tmp_path):
+    old = tmp_path / "old"
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    for src in ("dotproperty", "ddproperty", "baania"):
+        _write(old / f"{src}_listings.csv", pd.DataFrame(columns=["listing_id"]))
+        _write(fresh / f"{src}_listings.csv", pd.DataFrame(columns=["listing_id"]))
+
+    with pytest.raises(FileNotFoundError, match="hipflat"):
+        sf.filter_new(fresh, [old], tmp_path / "out")
+
+
+def test_nan_to_none_is_recursive():
+    obj = {"a": float("nan"), "b": [1.0, float("nan"), {"c": np.float64("nan")}],
+           "d": 2.5, "e": "x"}
+    assert sf._nan_to_none(obj) == {"a": None, "b": [1.0, None, {"c": None}],
+                                    "d": 2.5, "e": "x"}
+
+
+def test_check_fresh_date_rejects_existing_scrape_dates():
+    with pytest.raises(SystemExit, match="2026-12-12"):
+        sf._check_fresh_date("2026-12-12", ["dir|2026-12-12"], "2026-09-18")
+    with pytest.raises(SystemExit, match="2026-09-18"):
+        sf._check_fresh_date("2026-09-18", [], "2026-09-18")
+    sf._check_fresh_date("2026-12-15", ["dir|2026-12-12"], "2026-09-18")
+
+
 def test_hybrid_pick_by_type():
     types = pd.Series(["คอนโด", "ที่ดิน", "บ้านเดี่ยว"])
     preds = {"oct": np.array([1.0, 2.0, 3.0]), "roads": np.array([10.0, 20.0, 30.0])}
@@ -91,7 +118,8 @@ def test_summarize_groups():
         "pred_roads": [120.0, 200.0, 90.0, 100.0],
     })
     res = sf.summarize(frame, ["oct", "roads"], ref="oct")
-    assert set(res) == {"overall", "คอนโด", "ที่ดิน"}
+    assert set(res) == {"diff_note", "overall", "คอนโด", "ที่ดิน"}
+    assert "positive means" in res["diff_note"]
     assert res["overall"]["n"] == 4
     assert res["คอนโด"]["n"] == 2
     assert "diff_vs_oct" in res["ที่ดิน"]
