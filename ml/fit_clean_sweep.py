@@ -167,6 +167,10 @@ def main() -> None:
         print("--stale and --stale-feature need OPENPLOT_ROADS set to the road index .npz "
               "(run_stale_sweep.cmd sets it)", file=sys.stderr)
         sys.exit(2)
+    if cfg["stale"] and STALE_FEATURE:
+        print("--stale must run without OPENPLOT_STALE_FEATURE (the drop sweep would also get "
+              "the age and source features)", file=sys.stderr)
+        sys.exit(2)
     if cfg["stale_feature"] and not STALE_FEATURE:
         print("--stale-feature needs OPENPLOT_STALE_FEATURE=1 (run_stale_sweep.cmd sets it "
               "for this step)", file=sys.stderr)
