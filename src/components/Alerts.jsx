@@ -59,7 +59,7 @@ export function AlertHost() {
   let content = null;
   if (alert.type === 'edu') {
     content = (
-      <NoticeDialog title="ข้อมูลเพื่อการศึกษา" okLabel="ตกลง" onOk={() => setAlert({ type: 'pdpa', after: alert.after })}>
+      <NoticeDialog title="ข้อมูลเพื่อการศึกษา" okLabel="ตกลง" onOk={() => setAlert({ type: 'pdpa' })}>
         <div className="space-y-1">
           <p>ข้อมูลในเว็บตัวอย่างนี้สมมติขึ้นเพื่อการสาธิต</p>
           <p className="font-bold text-ink-primary">ไม่ใช่ประกาศจริง</p>
@@ -73,7 +73,6 @@ export function AlertHost() {
         okLabel="ตกลง"
         onOk={() => {
           close();
-          if (alert.after) alert.after();
         }}
       >
         <p>หากเว็บนี้เปิดใช้งานจริงและมีข้อมูลส่วนบุคคล ผู้ใช้ต้องปฏิบัติตามกฎหมายคุ้มครองข้อมูลส่วนบุคคล พ.ศ. 2562 หากไม่ประสงค์ดำเนินการต่อ โปรดออกจากหน้านี้ แล้วกดตกลงเพื่อปิดข้อความนี้</p>
