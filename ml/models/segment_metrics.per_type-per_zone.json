@@ -1,0 +1,517 @@
+{
+  "protocol": {
+    "date": "2026-12-11",
+    "config": "features_v2",
+    "iterations": 2000,
+    "seed": 42,
+    "quick": false,
+    "features": [
+      "collateral_type",
+      "province",
+      "district",
+      "sub_district",
+      "area_sqm",
+      "log_area",
+      "n_units",
+      "year",
+      "area_per_unit",
+      "type_ppsqm",
+      "province_ppsqm",
+      "prov_type_ppsqm",
+      "district_ppsqm",
+      "dt_ppsqm",
+      "dt_n",
+      "dt_iqr",
+      "sd_ppsqm",
+      "sd_n",
+      "band_ppsqm",
+      "band_n",
+      "comp_ppsqm",
+      "comp_n",
+      "comp_age",
+      "comp_gap",
+      "comp2_ppsqm",
+      "comp2_n",
+      "nn_ppsqm",
+      "nn_dist",
+      "bedrooms",
+      "bathrooms",
+      "building_age",
+      "transit_m",
+      "estate",
+      "latitude",
+      "longitude",
+      "proj_ppsqm",
+      "proj_n",
+      "geo1_ppsqm",
+      "geo1_n",
+      "geo2_ppsqm",
+      "geo2_n",
+      "knn_ppsqm",
+      "knn_dist_m",
+      "knn_sz_ppsqm",
+      "knn_sz_dist_m",
+      "knn_iqr",
+      "proj_area_ratio"
+    ],
+    "fit_rows_used": 141604,
+    "fit_rows_available": 141604,
+    "val_rows": {
+      "click": 7528,
+      "dropdown": 10807,
+      "listing": 10807
+    },
+    "min_segment_rows": 300,
+    "bootstrap_n": 1000,
+    "primary_view": "click",
+    "variants": [
+      "global",
+      "per_type",
+      "per_zone"
+    ]
+  },
+  "unmapped": {
+    "provinces": [],
+    "bangkok_districts": [
+      "อื่น ๆ"
+    ],
+    "rows_without_zone": 91
+  },
+  "variants": {
+    "global": {
+      "views": {
+        "click": {
+          "rows": 7528,
+          "RMSE": 6585277.958203819,
+          "MAE": 2247356.259115326,
+          "R2": 0.8710398081731321,
+          "MAPE": 18.493577590503783,
+          "MdAPE": 11.979246728457317,
+          "Within_10Pct": 43.01275239107333,
+          "Within_20Pct": 70.73591923485654
+        },
+        "dropdown": {
+          "rows": 10807,
+          "RMSE": 10022065.72230426,
+          "MAE": 4193404.7011584216,
+          "R2": 0.7598986974394382,
+          "MAPE": 33.50355865001435,
+          "MdAPE": 23.267014877507865,
+          "Within_10Pct": 22.78153048949755,
+          "Within_20Pct": 44.091792356805776
+        },
+        "listing": {
+          "rows": 10807,
+          "RMSE": 8082104.732510359,
+          "MAE": 2991808.4386797477,
+          "R2": 0.8438546802859215,
+          "MAPE": 22.78416022809004,
+          "MdAPE": 13.713301867755053,
+          "Within_10Pct": 38.24373091514759,
+          "Within_20Pct": 64.56000740260941
+        }
+      },
+      "click_per_type": {
+        "คอนโด": {
+          "rows": 5226,
+          "MdAPE": 10.174173856856063,
+          "Within_10Pct": 49.52162265595101,
+          "Within_20Pct": 78.79831611174895
+        },
+        "บ้านเดี่ยว": {
+          "rows": 1243,
+          "MdAPE": 19.141381380136917,
+          "Within_10Pct": 28.31858407079646,
+          "Within_20Pct": 51.246983105390186
+        },
+        "ทาวน์เฮ้าส์": {
+          "rows": 838,
+          "MdAPE": 16.36791408710075,
+          "Within_10Pct": 30.429594272076372,
+          "Within_20Pct": 57.995226730310264
+        },
+        "ที่ดิน": {
+          "rows": 221,
+          "MdAPE": 28.215364149730544,
+          "Within_10Pct": 19.457013574660635,
+          "Within_20Pct": 38.009049773755656
+        }
+      },
+      "click_per_zone": {
+        "bkk_east": {
+          "rows": 674,
+          "MdAPE": 15.981496039101966
+        },
+        "thon_south": {
+          "rows": 344,
+          "MdAPE": 13.386832284980791
+        },
+        "bkk_north": {
+          "rows": 853,
+          "MdAPE": 10.807721664277391
+        },
+        "bkk_south": {
+          "rows": 2570,
+          "MdAPE": 10.958604399733208
+        },
+        "thon_north": {
+          "rows": 451,
+          "MdAPE": 10.454967396507278
+        },
+        "bkk_central": {
+          "rows": 1095,
+          "MdAPE": 9.993915282398302
+        },
+        "nonthaburi": {
+          "rows": 623,
+          "MdAPE": 15.376541977629884
+        },
+        "pathum_thani": {
+          "rows": 260,
+          "MdAPE": 18.433590905836514
+        },
+        "samut_prakan": {
+          "rows": 519,
+          "MdAPE": 12.959941478348028
+        },
+        "west_vicinity": {
+          "rows": 137,
+          "MdAPE": 20.722080142801925
+        },
+        "unknown": {
+          "rows": 2,
+          "MdAPE": 25.91496494711729
+        }
+      },
+      "district_bias": {
+        "districts": 55,
+        "median_ratio_q": {
+          "p5": 0.9483834424598151,
+          "p25": 0.9825580655623173,
+          "p50": 0.9993434730715892,
+          "p75": 1.0263127069436573,
+          "p95": 1.0704904586237318
+        },
+        "share_off_over_5pct": 20.0,
+        "mdape_q": {
+          "p5": 8.752074602149225,
+          "p50": 13.28664405098052,
+          "p95": 22.99079882229082
+        }
+      },
+      "significance_vs_global": null,
+      "weights": {
+        "CatBoost": 0.65,
+        "LightGBM": 0.1,
+        "XGBoost": 0.25
+      },
+      "models_trained": 3,
+      "train_seconds": 441.2,
+      "seconds": 441.3,
+      "fallback_rows": {}
+    },
+    "per_type": {
+      "views": {
+        "click": {
+          "rows": 7528,
+          "RMSE": 6624302.459090069,
+          "MAE": 2269979.182899686,
+          "R2": 0.8695068375613876,
+          "MAPE": 18.665377971362545,
+          "MdAPE": 11.981676398845032,
+          "Within_10Pct": 43.02603613177471,
+          "Within_20Pct": 70.49681190223167
+        },
+        "dropdown": {
+          "rows": 10807,
+          "RMSE": 9976018.2644961,
+          "MAE": 4179444.009992492,
+          "R2": 0.7620999712665278,
+          "MAPE": 33.52330883432668,
+          "MdAPE": 23.227931590612208,
+          "Within_10Pct": 23.188674007587675,
+          "Within_20Pct": 43.980753215508464
+        },
+        "listing": {
+          "rows": 10807,
+          "RMSE": 8177634.850355862,
+          "MAE": 3008597.5753714456,
+          "R2": 0.8401416035688771,
+          "MAPE": 22.826094888891216,
+          "MdAPE": 13.808015389226908,
+          "Within_10Pct": 38.373276579994446,
+          "Within_20Pct": 64.44896826131212
+        }
+      },
+      "click_per_type": {
+        "คอนโด": {
+          "rows": 5226,
+          "MdAPE": 10.178691488150976,
+          "Within_10Pct": 49.33027171833142,
+          "Within_20Pct": 78.68350554917718
+        },
+        "บ้านเดี่ยว": {
+          "rows": 1243,
+          "MdAPE": 19.864070692297513,
+          "Within_10Pct": 27.755430410297667,
+          "Within_20Pct": 50.120675784392596
+        },
+        "ทาวน์เฮ้าส์": {
+          "rows": 838,
+          "MdAPE": 16.751530834100066,
+          "Within_10Pct": 30.906921241050117,
+          "Within_20Pct": 57.756563245823386
+        },
+        "ที่ดิน": {
+          "rows": 221,
+          "MdAPE": 28.513045755502958,
+          "Within_10Pct": 25.791855203619914,
+          "Within_20Pct": 39.81900452488688
+        }
+      },
+      "click_per_zone": {
+        "bkk_east": {
+          "rows": 674,
+          "MdAPE": 16.088462209581778
+        },
+        "thon_south": {
+          "rows": 344,
+          "MdAPE": 14.562015617552117
+        },
+        "bkk_north": {
+          "rows": 853,
+          "MdAPE": 11.136668738003639
+        },
+        "bkk_south": {
+          "rows": 2570,
+          "MdAPE": 10.729764894277178
+        },
+        "thon_north": {
+          "rows": 451,
+          "MdAPE": 10.983972532802392
+        },
+        "bkk_central": {
+          "rows": 1095,
+          "MdAPE": 10.171665568153777
+        },
+        "nonthaburi": {
+          "rows": 623,
+          "MdAPE": 15.362600473300489
+        },
+        "pathum_thani": {
+          "rows": 260,
+          "MdAPE": 17.406340568660326
+        },
+        "samut_prakan": {
+          "rows": 519,
+          "MdAPE": 13.49358622012855
+        },
+        "west_vicinity": {
+          "rows": 137,
+          "MdAPE": 18.747053038412524
+        },
+        "unknown": {
+          "rows": 2,
+          "MdAPE": 27.82096709327557
+        }
+      },
+      "district_bias": {
+        "districts": 55,
+        "median_ratio_q": {
+          "p5": 0.9365231442356449,
+          "p25": 0.9833727331590113,
+          "p50": 0.995586677157418,
+          "p75": 1.0148277401628565,
+          "p95": 1.0611288218266537
+        },
+        "share_off_over_5pct": 18.181818181818183,
+        "mdape_q": {
+          "p5": 9.077663111560103,
+          "p50": 13.844249921725504,
+          "p95": 21.85367798846071
+        }
+      },
+      "significance_vs_global": {
+        "wilcoxon_stat": 14114219.0,
+        "wilcoxon_p": 0.7690841751103301,
+        "mdape_diff_mean": -0.0010546210742560227,
+        "mdape_diff_ci95": [
+          -0.19246314977252577,
+          0.19597245607804126
+        ]
+      },
+      "weights": {
+        "CatBoost": 0.3,
+        "LightGBM": 0.6,
+        "XGBoost": 0.1
+      },
+      "models_trained": 12,
+      "segments": {
+        "fit_segments": 4,
+        "own_model": 4,
+        "below_min_rows": 0,
+        "min_rows": 300
+      },
+      "fallback_rows": {
+        "click": 0,
+        "dropdown": 0,
+        "listing": 0
+      },
+      "click_rows_without_segment": 0,
+      "train_seconds": 1121.0,
+      "seconds": 1125.0
+    },
+    "per_zone": {
+      "views": {
+        "click": {
+          "rows": 7528,
+          "RMSE": 6725637.314759187,
+          "MAE": 2283298.776498891,
+          "R2": 0.8654838785424601,
+          "MAPE": 18.982207987781642,
+          "MdAPE": 12.047539151049373,
+          "Within_10Pct": 42.52125398512221,
+          "Within_20Pct": 70.56323060573858
+        },
+        "dropdown": {
+          "rows": 10807,
+          "RMSE": 10303116.126274018,
+          "MAE": 4270295.387517622,
+          "R2": 0.7462434782069156,
+          "MAPE": 33.93859417961495,
+          "MdAPE": 23.741353271492315,
+          "Within_10Pct": 22.568705468677706,
+          "Within_20Pct": 43.02766725270658
+        },
+        "listing": {
+          "rows": 10807,
+          "RMSE": 8676883.728990123,
+          "MAE": 3080921.4075896717,
+          "R2": 0.820026907559487,
+          "MAPE": 23.501438768417458,
+          "MdAPE": 13.91111642530109,
+          "Within_10Pct": 38.05866567965207,
+          "Within_20Pct": 63.81974646062737
+        }
+      },
+      "click_per_type": {
+        "คอนโด": {
+          "rows": 5226,
+          "MdAPE": 10.281938392956981,
+          "Within_10Pct": 48.54573287409109,
+          "Within_20Pct": 78.79831611174895
+        },
+        "บ้านเดี่ยว": {
+          "rows": 1243,
+          "MdAPE": 19.25602559335941,
+          "Within_10Pct": 28.479485116653258,
+          "Within_20Pct": 51.08608205953339
+        },
+        "ทาวน์เฮ้าส์": {
+          "rows": 838,
+          "MdAPE": 16.92147036785012,
+          "Within_10Pct": 30.787589498806682,
+          "Within_20Pct": 56.801909307875896
+        },
+        "ที่ดิน": {
+          "rows": 221,
+          "MdAPE": 31.390340372584895,
+          "Within_10Pct": 23.52941176470588,
+          "Within_20Pct": 37.55656108597285
+        }
+      },
+      "click_per_zone": {
+        "bkk_east": {
+          "rows": 674,
+          "MdAPE": 16.339885037354986
+        },
+        "thon_south": {
+          "rows": 344,
+          "MdAPE": 15.259743762520767
+        },
+        "bkk_north": {
+          "rows": 853,
+          "MdAPE": 10.924121294452007
+        },
+        "bkk_south": {
+          "rows": 2570,
+          "MdAPE": 10.656124643106025
+        },
+        "thon_north": {
+          "rows": 451,
+          "MdAPE": 11.294456872853587
+        },
+        "bkk_central": {
+          "rows": 1095,
+          "MdAPE": 10.058495265694102
+        },
+        "nonthaburi": {
+          "rows": 623,
+          "MdAPE": 15.913535958769694
+        },
+        "pathum_thani": {
+          "rows": 260,
+          "MdAPE": 18.27612583400594
+        },
+        "samut_prakan": {
+          "rows": 519,
+          "MdAPE": 14.139182317799403
+        },
+        "west_vicinity": {
+          "rows": 137,
+          "MdAPE": 19.697810721999346
+        },
+        "unknown": {
+          "rows": 2,
+          "MdAPE": 20.774106060430583
+        }
+      },
+      "district_bias": {
+        "districts": 55,
+        "median_ratio_q": {
+          "p5": 0.9243550282291767,
+          "p25": 0.9840157386421606,
+          "p50": 1.0014121763181212,
+          "p75": 1.0181853517417099,
+          "p95": 1.0441454627404982
+        },
+        "share_off_over_5pct": 16.363636363636363,
+        "mdape_q": {
+          "p5": 9.17225703624095,
+          "p50": 13.32256354264654,
+          "p95": 22.784874760516892
+        }
+      },
+      "significance_vs_global": {
+        "wilcoxon_stat": 13750638.0,
+        "wilcoxon_p": 0.026305539416530563,
+        "mdape_diff_mean": 0.07071832151778888,
+        "mdape_diff_ci95": [
+          -0.1703908646518714,
+          0.3274309657348004
+        ]
+      },
+      "weights": {
+        "CatBoost": 0.1,
+        "LightGBM": 0.65,
+        "XGBoost": 0.25
+      },
+      "models_trained": 30,
+      "segments": {
+        "fit_segments": 10,
+        "own_model": 10,
+        "below_min_rows": 0,
+        "min_rows": 300
+      },
+      "fallback_rows": {
+        "click": 2,
+        "dropdown": 3,
+        "listing": 3
+      },
+      "click_rows_without_segment": 2,
+      "train_seconds": 2588.9,
+      "seconds": 2594.4
+    }
+  },
+  "total_seconds": 4318.2
+}
