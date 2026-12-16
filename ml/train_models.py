@@ -575,6 +575,10 @@ def main() -> None:
         "actual": y_test,
         "ensemble": ens_test,
         **{n: p for n, p in test_pred.items()},
+        # Taken from the raw test rows, not test_frame: form_view overwrites both when
+        # STALE_FEATURE is on.
+        "source": test.loc[test_frame.index, "source"].to_numpy(),
+        "listing_age_d": test.loc[test_frame.index, "listing_age_d"].to_numpy(dtype=float),
     })
     preds.to_csv(OUT / "test_preds.csv.gz", index=False, compression="gzip")
 

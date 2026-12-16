@@ -12,6 +12,7 @@ With --denoise: fit-label denoising variants (no cleaning) to OUT/sweep_denoise.
 {"runs": [...], "best": the run with the lowest validation MdAPE}.
 With --roads: one run with the road features (OPENPLOT_ROADS must be set; exit 2 otherwise),
 no cleaning, no denoise, written to sweep_roads.json as {"runs": [run], "best": run}.
+Roads and stale runs also save OUT/val_preds_<slug>.csv.gz (read by stale_judge.py).
 The data is loaded and cleaned once and reused for every k.
 """
 from __future__ import annotations
@@ -106,12 +107,30 @@ def score_by_type(types, y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     return out
 
 
+def val_pred_rows(train_all: pd.DataFrame, val_frame: pd.DataFrame, y_val: np.ndarray,
+                  pred: np.ndarray) -> pd.DataFrame:
+    """One row per validation prediction. source and listing_age_d come from train_all,
+    not val_frame: form_view overwrites both in val_frame when STALE_FEATURE is on."""
+    raw = train_all.loc[val_frame.index]
+    out = pd.DataFrame({
+        "row": val_frame.index,
+        "collateral_type": val_frame["collateral_type"].to_numpy(),
+        "source": raw["source"].to_numpy(),
+        "listing_age_d": raw["listing_age_d"].to_numpy(dtype=float),
+        "actual": np.asarray(y_val, dtype=float),
+        "pred": np.asarray(pred, dtype=float),
+    })
+    return out.reset_index(drop=True)
+
+
 def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progress,
             dedupe: bool = True, denoise: tuple[str, float] | None = None,
-            label: str | None = None, stale_days: int | None = None) -> dict:
+            label: str | None = None, stale_days: int | None = None,
+            preds_slug: str | None = None) -> dict:
     """Train and score one variant. denoise=(how, tol) runs with no cleaning (k must be None)
     and records the denoise report instead of the fit_clean report. stale_days drops fit
-    rows listed more than that many days before their scrape."""
+    rows listed more than that many days before their scrape. preds_slug, when given, writes
+    the per-row validation predictions to OUT/val_preds_{preds_slug}.csv.gz."""
     if label is None:
         label = k_label(k) if denoise is None else denoise_label(*denoise)
     progress.start(f"{label}: build frames")
@@ -138,6 +157,9 @@ def run_one(df: pd.DataFrame, k: float | None, settings: dict, progress: Progres
                                  val_frame["area_sqm"].to_numpy(dtype=float))
     weights, _ = tm.pick_weights(val_pred, y_val, metric="MdAPE", min_weight=MIN_WEIGHT)
     ens = sum(weights[n] * p for n, p in val_pred.items())
+    if preds_slug is not None:
+        val_pred_rows(train_all, val_frame, y_val, ens).to_csv(
+            OUT / f"val_preds_{preds_slug}.csv.gz", index=False, compression="gzip")
     common = {
         "val_mdape": tm.metrics(y_val, ens)["MdAPE"],
         "val_mdape_by_type": score_by_type(val_frame["collateral_type"].to_numpy(), y_val, ens),
@@ -189,17 +211,19 @@ def main() -> None:
     runs += [run_one(df, None, settings, progress, dedupe=cfg["dedupe"], denoise=v)
              for v in cfg["denoise"]]
     if cfg["roads"]:
-        run = run_one(df, None, settings, progress, dedupe=cfg["dedupe"], label="roads")
+        run = run_one(df, None, settings, progress, dedupe=cfg["dedupe"], label="roads",
+                      preds_slug="roads")
         run["roads"] = ROADS_PATH
         result = {"runs": [run], "best": run}
         summary = "best: roads"
     elif cfg["stale_feature"]:
-        run = run_one(df, None, settings, progress, dedupe=cfg["dedupe"], label="stale-feature")
+        run = run_one(df, None, settings, progress, dedupe=cfg["dedupe"], label="stale-feature",
+                      preds_slug="feature")
         result = {"runs": [run], "best": run}
         summary = "best: stale-feature"
     elif cfg["stale"]:
         runs = [run_one(df, None, settings, progress, dedupe=cfg["dedupe"], stale_days=d,
-                        label=stale_label(d)) for d in cfg["stale"]]
+                        label=stale_label(d), preds_slug=f"drop{d}") for d in cfg["stale"]]
         result = {"runs": runs, "best": best_run(runs)}
         summary = f"best: {stale_label(result['best']['stale_days'])}"
     elif cfg["denoise"]:
