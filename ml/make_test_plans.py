@@ -25,8 +25,17 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, features
 
-FONT_DIR = Path("C:/Windows/Fonts")
-FONT_FILES = ["tahoma.ttf", "tahomabd.ttf", "leelawad.ttf", "LeelawUI.ttf", "leelawdb.ttf"]
+# Windows fonts when present (the committed fixtures were made with them); IBM Plex Sans Thai on Linux
+# (Noto Thai has no Latin digits, so dimensions would draw as empty boxes).
+# Looped (Tahoma / IBM Plex Sans Thai Looped) and loopless (Leelawadee / IBM Plex Sans Thai) families either way.
+_WINDOWS_FONTS = Path("C:/Windows/Fonts")
+if _WINDOWS_FONTS.exists():
+    FONT_DIR = _WINDOWS_FONTS
+    FONT_FILES = ["tahoma.ttf", "tahomabd.ttf", "leelawad.ttf", "LeelawUI.ttf", "leelawdb.ttf"]
+else:
+    FONT_DIR = Path("/usr/share/fonts/truetype/ibm-plex")
+    FONT_FILES = ["IBMPlexSansThaiLooped-Regular.ttf", "IBMPlexSansThaiLooped-Bold.ttf",
+                  "IBMPlexSansThai-Regular.ttf", "IBMPlexSansThai-Medium.ttf", "IBMPlexSansThai-Bold.ttf"]
 
 ROOM_NAMES = ["ห้องนอน 1", "ห้องนอน 2", "ห้องน้ำ", "ครัว", "ห้องนั่งเล่น", "ระเบียง", "ที่จอดรถ",
               "บันได", "โถง"]
@@ -63,7 +72,7 @@ def _pick_font(rng: random.Random, font_px: int):
     if not existing:
         raise RuntimeError(
             f"none of {FONT_FILES} found in {FONT_DIR}; make_test_plans needs "
-            "Tahoma or Leelawadee"
+            "Tahoma/Leelawadee (Windows) or IBM Plex Sans Thai (Linux)"
         )
     name = rng.choice(existing)
     return name, ImageFont.truetype(str(FONT_DIR / name), font_px)

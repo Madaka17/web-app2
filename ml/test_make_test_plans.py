@@ -128,16 +128,15 @@ def test_vertical_flag_is_set_on_all_room_dims_when_vertical_dims_on():
 
 def test_both_font_families_are_chosen_across_seeds():
     fonts = {_make(seed)[1]["font"] for seed in range(12)}
-    families = {"tahoma" if f.lower().startswith("tahoma") else "leelawadee" for f in fonts}
-    assert families == {"tahoma", "leelawadee"}
+    families = {"looped" if f.lower().startswith(("tahoma", "ibmplexsansthailooped")) else "loopless" for f in fonts}
+    assert families == {"looped", "loopless"}
 
 
 def test_font_pick_skips_missing_font_files(monkeypatch):
-    if not (mtp.FONT_DIR / "tahoma.ttf").exists():
-        pytest.skip("tahoma.ttf not installed")
-    monkeypatch.setattr(mtp, "FONT_FILES", ["does_not_exist.ttf", "tahoma.ttf"])
+    real = mtp.FONT_FILES[0]  # tahoma.ttf on Windows, IBM Plex Sans Thai Looped on Linux
+    monkeypatch.setattr(mtp, "FONT_FILES", ["does_not_exist.ttf", real])
     _, truth = _make(3)
-    assert truth["font"] == "tahoma.ttf"
+    assert truth["font"] == real
 
 
 def test_font_pick_raises_when_no_listed_font_exists(monkeypatch):
@@ -321,6 +320,8 @@ FIXTURE_PARAMS = {
 
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
 def test_fixture_truth_is_what_the_generator_makes(name):
+    if mtp.FONT_DIR != Path("C:/Windows/Fonts"):
+        pytest.skip("fixtures were made with the Windows fonts")
     _, truth = _make(FIXTURE_PARAMS[name]["seed"], floors=FIXTURE_PARAMS[name]["floors"],
                      vertical_dims=FIXTURE_PARAMS[name]["vertical_dims"], font_px=22)
     committed = json.loads((FIXTURES / f"{name}_truth.json").read_text(encoding="utf-8"))

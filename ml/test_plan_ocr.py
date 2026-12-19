@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import plan_ocr
+from make_test_plans import FONT_DIR, FONT_FILES
 
 
 class FakeEngine:
@@ -125,7 +126,7 @@ def test_available_true_when_det_onnx_present(monkeypatch, tmp_path):
 
 MODEL_PRESENT = (Path(plan_ocr.__file__).resolve().parent / "models" / "ocr"
                  / "OpenThai2.1-OCR-Text" / "det.onnx").exists()
-TAHOMA = "C:/Windows/Fonts/tahoma.ttf"
+TAHOMA = str(FONT_DIR / FONT_FILES[0])  # Tahoma on Windows, IBM Plex Sans Thai Looped on Linux
 
 
 def _render(text: str, rotate: bool = False) -> bytes:

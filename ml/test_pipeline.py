@@ -994,11 +994,14 @@ def test_build_frames_reports_fit_and_val_test_steps():
 def test_train_watch_marks_a_full_run_done():
     """A log written by the real Progress class for every STEPS entry, in main()
     order, must parse as status "done" with all steps done."""
+    import importlib.machinery
     import importlib.util
     import io
     import train_models
     from progress import Progress
-    spec = importlib.util.spec_from_file_location("train_watch", HERE / "train_watch.pyw")
+    pytest.importorskip("tkinter")  # the venv Python may be built without Tk
+    spec = importlib.util.spec_from_file_location("train_watch", HERE / "train_watch.pyw",
+                                                  loader=importlib.machinery.SourceFileLoader("train_watch", str(HERE / "train_watch.pyw")))  # .pyw has no loader on Linux
     watch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(watch)
 
