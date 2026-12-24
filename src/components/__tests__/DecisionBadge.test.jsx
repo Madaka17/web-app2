@@ -18,7 +18,7 @@ describe('DecisionBadge with the P(within 10%) score (v2)', () => {
     const html = render({ label: 'accept', score: 0.8731, components: COMPONENTS, p_within10: 0.8731, alpha: 0.36, beta: 0.2 });
     expect(html).toContain('Chance of being within 10%');
     expect(html).toContain('87%');
-    expect(html).toContain('Estimates like this were within 10% on held-out data');
+    expect(html).toContain('About half of estimates like this were within 10% on held-out data');
     expect(html).not.toContain('Quality score (WQS)');
     expect(html).not.toContain('Model agreement');
     expect(html).not.toContain('<details');

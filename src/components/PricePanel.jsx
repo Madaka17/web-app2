@@ -410,7 +410,7 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
       <header className="flex shrink-0 items-center justify-between bg-[#DC2626] px-4 py-2.5 text-white">
         <div className="flex min-w-0 items-center gap-2">
           <TrendingUp size={15} className="shrink-0" aria-hidden="true" />
-          <h2 className="truncate text-sm font-bold tracking-wide">{t('priceEstimate')}</h2>
+          <h2 className="truncate text-sm font-bold tracking-wide text-white">{t('priceEstimate')}</h2>
           <span
             role="status"
             aria-label={healthLabel}

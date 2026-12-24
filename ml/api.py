@@ -312,6 +312,8 @@ def project_areas():
     """Provinces, and the districts within them, that have projects of this
     kind - the village search's จังหวัด / อำเภอ filters - largest first."""
     kind = request.args.get("kind", "village")
+    if kind not in ("village", "condo"):
+        return jsonify({"error": "kind must be village or condo"}), 400
     counts: dict[str, dict[str, int]] = {}
     for p in PROJECTS:
         if p["kind"] == kind:

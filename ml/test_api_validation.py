@@ -42,6 +42,7 @@ REJECTED = [
     ("nearby-infinite-lng", "get", "/api/nearby?lat=13.7&lng=inf", {}, 400, "lat"),
     ("nearby-lat-out-of-range", "get", "/api/nearby?lat=91&lng=100.5", {}, 400, "lat"),
     ("nearby-lng-out-of-range", "get", "/api/nearby?lat=13.7&lng=181", {}, 400, "lat"),
+    ("project-areas-unknown-kind", "get", "/api/project-areas?kind=x", {}, 400, "kind must be"),
     ("predict-outside-coverage", "post", "/api/predict",
      {"json": {"lat": 18.79, "lng": 98.98, "area": 120, "propertyType": "condo"}},
      400, "location is outside the covered area"),

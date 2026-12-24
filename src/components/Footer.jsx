@@ -6,7 +6,7 @@ export default function Footer() {
   return (
     <footer id="contact" className="bg-primary-dark px-4 py-12 text-white sm:py-14 md:py-16">
       <div className="mx-auto max-w-container text-center">
-        <h2 className="font-display text-3xl font-bold sm:text-[34px] md:text-[40px]">{BRAND}</h2>
+        <h2 className="font-display text-3xl font-bold text-white sm:text-[34px] md:text-[40px]">{BRAND}</h2>
         <p className="mx-auto mt-3 max-w-3xl text-sm leading-relaxed tracking-[0.01em] sm:text-base sm:leading-8">{t('footerTag')}</p>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-7 tracking-[0.01em] text-white/85 sm:text-base">{t('footerBody')}</p>
         <div className="mt-8 flex flex-wrap justify-center gap-x-6 gap-y-2 text-xs text-white/70 sm:text-sm">
