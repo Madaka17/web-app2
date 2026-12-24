@@ -10,7 +10,7 @@ Branch: `feat/accuracy-3d`, from `feat/road-features`.
 - A model replaces the served one only if it beats it on validation first, and
   then on the locked October test rows and the fresh 2026-12-15 listings.
   Tests, folds and the scoring code are not changed to get there.
-- `/?view=3d` draws the listings and the live estimate in 3D in a real browser.
+- `/map?view=3d` draws the listings and the live estimate in 3D in a real browser.
 
 Limits: at most 6 validation variants, one read of the locked test.
 Pushing, merging and deploying stay with the owner.
