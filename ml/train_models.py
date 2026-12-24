@@ -435,7 +435,7 @@ def build_frames(df: pd.DataFrame, with_test: bool = True,
     if progress is not None:
         progress.start("build fit frame")
     fit_rows = train_all[train_all.fold == "fit"]
-    fit_frame = build_training_frame(fit_rows)
+    fit_frame = build_training_frame(fit_rows, click_rows=True)
     fit_ref = build_reference(fit_rows)
     if progress is not None:
         progress.done()
@@ -519,7 +519,7 @@ def main() -> None:
     test_views = frames["test_views"]
     test_frame = test_views[PRIMARY_VIEW]
 
-    print(f"fit {len(fit_frame):,} | val {len(val_frame):,} | test {len(test_frame):,}")
+    print(f"fit {len(fit_frame):,} (with map-click copies) | val {len(val_frame):,} | test {len(test_frame):,}")
     print(f"exact comparable present: fit {(fit_frame.comp_n > 0).mean():.1%}  "
           f"val {(val_frame.comp_n > 0).mean():.1%}  "
           f"test {(test_frame.comp_n > 0).mean():.1%}\n")
@@ -615,7 +615,7 @@ def main() -> None:
     print("\nrefitting on fit + validation rows (cal and test held out)...", flush=True)
     progress.start("refit serve: build frame")
     served = serve_rows(train_all)
-    serve_frame = build_training_frame(served)
+    serve_frame = build_training_frame(served, click_rows=True)
     serve_ref = build_reference(served)
     y_all = log_ppsqm(serve_frame)
     X_all_raw = serve_frame[FEATURES]
@@ -671,7 +671,7 @@ def main() -> None:
             "served_model_fit_years": sorted(int(y) for y in served.year.unique()),
             "calibration": f"{FOLD_FRACTIONS['cal']:.0%} of {TEST_YEARS} rows, seed {FOLD_SEED}, never trained on; sets the price range",
         },
-        "rows": {"fit": len(fit_frame), "validation": len(val_frame), "calibration": int((train_all.fold == "cal").sum()), "test": len(test_frame)},
+        "rows": {"fit": int((train_all.fold == "fit").sum()), "validation": len(val_frame), "calibration": int((train_all.fold == "cal").sum()), "test": len(test_frame)},
         "views": view_scores,
         "estate_views": estate_scores,
         "estate_premium": premium,

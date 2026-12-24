@@ -191,7 +191,7 @@ def test_features_unchanged_without_roads():
         "import sys\n"
         "import prepare_data as p\n"
         "print(p.ROADS_PATH)\n"
-        "print(p.FEATURES == p.BASE_FEATURES + list(p.EXTRA_V2))\n"
+        "print(p.FEATURES == p.BASE_FEATURES + list(p.EXTRA_V2) + list(p.EXTRA_V4))\n"
         "print('roads' in sys.modules)\n"
     )
     r = _run_py(code)

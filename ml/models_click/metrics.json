@@ -1,0 +1,348 @@
+{
+  "fit_clean": null,
+  "protocol": {
+    "fit_years": [
+      2555,
+      2556,
+      2557,
+      2558,
+      2559,
+      2560,
+      2561,
+      2562,
+      2563,
+      2564,
+      2565,
+      2566,
+      2567,
+      2568,
+      2569
+    ],
+    "validation": "10% of (2569,) rows, seed 42",
+    "test": "20% of (2569,) rows, seed 42",
+    "test_years": [
+      2555,
+      2557,
+      2558,
+      2559,
+      2560,
+      2561,
+      2562,
+      2563,
+      2564,
+      2565,
+      2566,
+      2567,
+      2568,
+      2569
+    ],
+    "served_model_fit_years": [
+      2555,
+      2556,
+      2557,
+      2558,
+      2559,
+      2560,
+      2561,
+      2562,
+      2563,
+      2564,
+      2565,
+      2566,
+      2567,
+      2568,
+      2569
+    ],
+    "calibration": "10% of (2569,) rows, seed 42, never trained on; sets the price range"
+  },
+  "rows": {
+    "fit": 182686,
+    "validation": 11738,
+    "calibration": 16876,
+    "test": 32678
+  },
+  "views": {
+    "click": {
+      "rows": 32678,
+      "RMSE": 6733068.352913504,
+      "MAE": 2390529.009450422,
+      "R2": 0.8559002870777237,
+      "MAPE": 19.457523035043124,
+      "MdAPE": 12.592399852258318,
+      "Within_10Pct": 41.339739274129386,
+      "Within_20Pct": 68.59660933961686
+    },
+    "dropdown": {
+      "rows": 42347,
+      "RMSE": 9796713.06149409,
+      "MAE": 4103833.791642897,
+      "R2": 0.7336047798845347,
+      "MAPE": 32.599847507932594,
+      "MdAPE": 23.71803120348365,
+      "Within_10Pct": 22.603726356058278,
+      "Within_20Pct": 43.21203391031242
+    },
+    "listing": {
+      "rows": 42347,
+      "RMSE": 7958766.120643897,
+      "MAE": 2881694.0494784806,
+      "R2": 0.8241845093279498,
+      "MAPE": 22.43171872169455,
+      "MdAPE": 13.948991467987081,
+      "Within_10Pct": 37.98380050534867,
+      "Within_20Pct": 64.28554561125935
+    }
+  },
+  "estate_views": {
+    "click": {
+      "rows": 7601,
+      "RMSE": 7850243.324613966,
+      "MAE": 2968804.5804411294,
+      "R2": 0.8500825735262243,
+      "MAPE": 22.996062707226304,
+      "MdAPE": 16.59305119574632,
+      "Within_10Pct": 33.03512695697934,
+      "Within_20Pct": 57.84765162478621
+    },
+    "click_estate": {
+      "rows": 7601,
+      "RMSE": 7847880.287046065,
+      "MAE": 2968589.0182521464,
+      "R2": 0.8501728145996299,
+      "MAPE": 23.010768563544087,
+      "MdAPE": 16.588468393271764,
+      "Within_10Pct": 33.04828312064202,
+      "Within_20Pct": 57.79502697013551
+    }
+  },
+  "estate_premium": {
+    "__all__": {
+      "n_in": 61825,
+      "n_out": 348,
+      "n_unknown": 28204,
+      "vs_unnamed": {
+        "pct": 6.9,
+        "lo": 4.9,
+        "hi": 8.7,
+        "cells": 1405,
+        "pairs": 22694
+      },
+      "vs_out": {
+        "pct": 19.4,
+        "lo": 9.6,
+        "hi": 29.2,
+        "cells": 79,
+        "pairs": 204
+      }
+    },
+    "ทาวน์เฮ้าส์": {
+      "n_in": 25691,
+      "n_out": 94,
+      "n_unknown": 11466,
+      "vs_unnamed": {
+        "pct": 4.0,
+        "lo": 1.5,
+        "hi": 6.7,
+        "cells": 624,
+        "pairs": 9471
+      },
+      "vs_out": {
+        "pct": 6.0,
+        "lo": -2.6,
+        "hi": 15.7,
+        "cells": 18,
+        "pairs": 42
+      }
+    },
+    "บ้านเดี่ยว": {
+      "n_in": 36134,
+      "n_out": 254,
+      "n_unknown": 16738,
+      "vs_unnamed": {
+        "pct": 9.0,
+        "lo": 6.6,
+        "hi": 11.6,
+        "cells": 781,
+        "pairs": 13223
+      },
+      "vs_out": {
+        "pct": 23.2,
+        "lo": 11.8,
+        "hi": 35.0,
+        "cells": 61,
+        "pairs": 162
+      }
+    }
+  },
+  "primary_view": "click",
+  "cleaning": {
+    "rows_in": 335726,
+    "dropped_near_dup": 30143,
+    "dropped_null": 45345,
+    "dropped_value_range": 5764,
+    "dropped_area_range": 19602,
+    "dropped_rent": 2132,
+    "dropped_ppsqm_tails": 5240,
+    "folded_rare_categories": 0,
+    "rows_out": 257643
+  },
+  "features": [
+    "collateral_type",
+    "province",
+    "district",
+    "sub_district",
+    "area_sqm",
+    "log_area",
+    "n_units",
+    "year",
+    "area_per_unit",
+    "type_ppsqm",
+    "province_ppsqm",
+    "prov_type_ppsqm",
+    "district_ppsqm",
+    "dt_ppsqm",
+    "dt_n",
+    "dt_iqr",
+    "sd_ppsqm",
+    "sd_n",
+    "band_ppsqm",
+    "band_n",
+    "comp_ppsqm",
+    "comp_n",
+    "comp_age",
+    "comp_gap",
+    "comp2_ppsqm",
+    "comp2_n",
+    "nn_ppsqm",
+    "nn_dist",
+    "bedrooms",
+    "bathrooms",
+    "building_age",
+    "transit_m",
+    "estate",
+    "latitude",
+    "longitude",
+    "proj_ppsqm",
+    "proj_n",
+    "geo1_ppsqm",
+    "geo1_n",
+    "geo2_ppsqm",
+    "geo2_n",
+    "knn_ppsqm",
+    "knn_dist_m",
+    "knn_sz_ppsqm",
+    "knn_sz_dist_m",
+    "knn_iqr",
+    "proj_area_ratio",
+    "kern_unit_ppsqm",
+    "kern_unit_n",
+    "kern_area_ppsqm",
+    "kern_area_n"
+  ],
+  "feature_importance": {
+    "proj_ppsqm": 0.1043,
+    "kern_unit_ppsqm": 0.0791,
+    "kern_area_ppsqm": 0.065,
+    "nn_ppsqm": 0.0545,
+    "geo2_ppsqm": 0.0537,
+    "geo1_ppsqm": 0.0435,
+    "comp_gap": 0.043,
+    "knn_ppsqm": 0.0394,
+    "comp2_ppsqm": 0.0345,
+    "knn_sz_ppsqm": 0.0331,
+    "sd_ppsqm": 0.0325,
+    "area_sqm": 0.0237,
+    "comp_ppsqm": 0.0225,
+    "proj_n": 0.0212,
+    "year": 0.0211,
+    "knn_iqr": 0.0206,
+    "kern_unit_n": 0.0184,
+    "nn_dist": 0.0165,
+    "band_ppsqm": 0.0164,
+    "band_n": 0.0163,
+    "knn_dist_m": 0.0156,
+    "dt_iqr": 0.014,
+    "proj_area_ratio": 0.0136,
+    "log_area": 0.0129,
+    "sd_n": 0.0127,
+    "kern_area_n": 0.0127,
+    "area_per_unit": 0.0119,
+    "collateral_type": 0.0118,
+    "latitude": 0.0102,
+    "dt_ppsqm": 0.0098,
+    "knn_sz_dist_m": 0.0097,
+    "bathrooms": 0.0089,
+    "geo1_n": 0.0074,
+    "comp_n": 0.0074,
+    "comp_age": 0.0072,
+    "building_age": 0.0071,
+    "sub_district": 0.0069,
+    "dt_n": 0.0065,
+    "district_ppsqm": 0.0063,
+    "type_ppsqm": 0.006,
+    "longitude": 0.0059,
+    "prov_type_ppsqm": 0.0059,
+    "bedrooms": 0.0057,
+    "province_ppsqm": 0.005,
+    "estate": 0.0045,
+    "geo2_n": 0.0044,
+    "district": 0.0041,
+    "province": 0.0035,
+    "transit_m": 0.0022,
+    "comp2_n": 0.001,
+    "n_units": 0.0
+  },
+  "results": {
+    "CatBoost": {
+      "test": {
+        "RMSE": 6715087.2949961135,
+        "MAE": 2395991.074387262,
+        "R2": 0.8566689130151522,
+        "MAPE": 19.38925712108335,
+        "MdAPE": 12.599161040873746,
+        "Within_10Pct": 41.48356692576045,
+        "Within_20Pct": 68.55376706040761
+      },
+      "weight": 0.15,
+      "train_seconds": 661.7
+    },
+    "LightGBM": {
+      "test": {
+        "RMSE": 6812672.989620372,
+        "MAE": 2408228.877966571,
+        "R2": 0.8524727811701376,
+        "MAPE": 19.54097664868233,
+        "MdAPE": 12.638627656159905,
+        "Within_10Pct": 41.21121243650162,
+        "Within_20Pct": 68.30895403635473
+      },
+      "weight": 0.45,
+      "train_seconds": 260.4
+    },
+    "XGBoost": {
+      "test": {
+        "RMSE": 6771766.175281211,
+        "MAE": 2411714.229345727,
+        "R2": 0.8542391217306884,
+        "MAPE": 19.67524994074522,
+        "MdAPE": 12.760963848772327,
+        "Within_10Pct": 40.773609156007105,
+        "Within_20Pct": 68.23244996633821
+      },
+      "weight": 0.4,
+      "train_seconds": 655.7
+    },
+    "Ensemble": {
+      "test": {
+        "RMSE": 6733068.352913504,
+        "MAE": 2390529.009450422,
+        "R2": 0.8559002870777237,
+        "MAPE": 19.457523035043124,
+        "MdAPE": 12.592399852258318,
+        "Within_10Pct": 41.339739274129386,
+        "Within_20Pct": 68.59660933961686
+      },
+      "weight": 1.0
+    }
+  }
+}

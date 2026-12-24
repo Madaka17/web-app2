@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from prepare_data import BASE_FEATURES, EXTRA_V2, add_features
+from prepare_data import BASE_FEATURES, EXTRA_V2, EXTRA_V4, add_features
 from explain import GROUPS, ensemble_shap, group_shap, shap_each
 
 HERE = Path(__file__).parent
@@ -61,7 +61,7 @@ def _model_input(name: str, bundle: dict, featured: pd.DataFrame) -> pd.DataFram
 def test_groups_partition_features():
     members = [f for fs in GROUPS.values() for f in fs]
     assert len(members) == len(set(members)), "a feature appears in two groups"
-    assert set(members) == set(BASE_FEATURES) | set(EXTRA_V2)
+    assert set(members) == set(BASE_FEATURES) | set(EXTRA_V2) | set(EXTRA_V4)
 
 
 def test_each_model_is_additive(bundle, featured, shaps):
@@ -125,6 +125,6 @@ def test_new_features_are_grouped_and_labelled():
     assert "knn_sz_ppsqm" in GROUPS["location"] and "knn_sz_dist_m" in GROUPS["location"]
     assert "knn_iqr" in GROUPS["location"]
     assert "proj_area_ratio" in GROUPS["size"]
-    for name in EXTRA_V2:
+    for name in EXTRA_V2 + EXTRA_V4:
         assert name in FEATURE_LABELS, name
 

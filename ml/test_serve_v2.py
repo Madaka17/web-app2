@@ -8,7 +8,7 @@ import pytest
 import api
 from decision import components, confidence_features, fit_confidence
 from prepare_data import (
-    CATEGORICAL, EXTRA_V2, FEATURES, add_features, build_reference, build_training_frame,
+    CATEGORICAL, EXTRA_V2, EXTRA_V4, FEATURES, add_features, build_reference, build_training_frame,
     clean, load_raw, log_ppsqm, split,
 )
 from train_models import as_categorical, build_models, fit_all
@@ -38,7 +38,7 @@ def tiny_bundle_and_rows():
 
 def test_bundle_trained_on_features_serves_through_predict_each(tiny_bundle_and_rows, monkeypatch):
     bundle, val_rows = tiny_bundle_and_rows
-    assert bundle["features"][-len(EXTRA_V2):] == list(EXTRA_V2)
+    assert bundle["features"][-len(EXTRA_V2 + EXTRA_V4):] == list(EXTRA_V2 + EXTRA_V4)
     monkeypatch.setattr(api, "BUNDLE", bundle)
     featured = add_features(val_rows, bundle["reference"])
     per_model = api._predict_each(featured)

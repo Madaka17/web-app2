@@ -42,7 +42,7 @@ def _intervals(types: np.ndarray, pred: np.ndarray, calibration: dict) -> tuple[
 def _run(fit_rows: pd.DataFrame, hold_rows: pd.DataFrame, categories: dict,
          weights: dict, calibration: dict, iterations: int) -> dict:
     """Fit the served recipe on fit_rows, price hold_rows as the app would."""
-    fit_frame = build_training_frame(fit_rows)
+    fit_frame = build_training_frame(fit_rows, click_rows=True)
     ref = build_reference(fit_rows)
     hold = app_views(hold_rows, ref)["click"]
 
@@ -57,7 +57,7 @@ def _run(fit_rows: pd.DataFrame, hold_rows: pd.DataFrame, categories: dict,
     actual = hold[TARGET].to_numpy(dtype=float)
     types = hold["collateral_type"].to_numpy()
     lower, upper = _intervals(types, pred, calibration)
-    return {"fit_rows": len(fit_frame), "holdout_rows": len(hold),
+    return {"fit_rows": len(fit_rows), "holdout_rows": len(hold),
             "actual": actual, "pred": pred, "types": types, "lower": lower, "upper": upper}
 
 

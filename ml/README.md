@@ -63,6 +63,46 @@ Validation and test rows are described by the fit rows only.
 
 The target is log **price per sqm** and the loss is absolute error.
 
+## Served model since 2026-12-24
+
+`models/ensemble.joblib` is trained on the October data plus the 2026-12-12 scrape,
+with two additions: distance- and size-weighted comparables (`EXTRA_V4`), and every
+pinned training row added a second time as a map click sees it (`click_rows`). Tables
+further down that do not name this model describe earlier ones.
+
+Map click, on the 14,075 October test rows both models scored (`fold_lock_oct`):
+
+| type | rows | MdAPE before | MdAPE now | within ±10% before | now |
+|---|---|---|---|---|---|
+| all | 14,075 | 12.05% | **11.58%** | 42.7% | 44.4% |
+| condo | 9,474 | 10.11% | 9.89% | 49.5% | 50.5% |
+| townhouse | 1,580 | 17.03% | 15.70% | 30.8% | 35.4% |
+| house | 2,551 | 18.47% | 17.10% | 29.6% | 31.9% |
+| land | 470 | 34.37% | 30.21% | 16.6% | 19.1% |
+
+"Before" is the October baseline (`models_baseline_oct`). On 553 listings first seen on
+2026-12-15, MdAPE went from 14.57% to 12.73%. Without reposts (235 rows) it went from
+19.54% to 17.60%, but those intervals overlap, and condos did not improve (16.92% to
+16.97%). Part of the gain therefore comes from units that were advertised before.
+
+- `metrics.json` reports 12.59% because its test fold also holds December rows (32,678
+  in all), among them older-year listings that the fold lock moves to test because they
+  match a locked test unit. It is not comparable with the 11.96% of the previous file.
+- Price ranges cover 80.0% of test rows overall and 76.9% for land (nominal 80%).
+- Accepted condo estimates have MdAPE 9.99% on test, right at the 10% limit.
+- The October test rows had been read in earlier experiments, so they are not untouched.
+- `cv.py` was not rerun: `cv_metrics.json` and the cross-validation tables are from the
+  previous model.
+
+To retrain, set these and run `train_models.py`, then `calibrate.py` and
+`score_listings.py`:
+
+```
+OPENPLOT_EXTRA_DATA="<repo>/Data/scrape_2026-12|2026-12-12"
+OPENPLOT_FOLD_LOCK=<repo>/ml/models_2026-12/fold_lock_oct.csv.gz
+OPENPLOT_PARAMS=<repo>/ml/models_2026-12/tuned_params.json
+```
+
 ## Accuracy, measured honestly
 
 Almost every listing is a 2569 snapshot of one market, so the newest year is

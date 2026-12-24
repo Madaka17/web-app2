@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from prepare_data import (
-    BASE_FEATURES, CATEGORICAL, EXTRA_V2, EXTRA_V3, TARGET, build_reference, build_training_frame,
+    BASE_FEATURES, CATEGORICAL, EXTRA_V2, EXTRA_V3, EXTRA_V4, TARGET, build_reference, build_training_frame,
     clean, load_raw, log_ppsqm, split,
 )
 from progress import Progress
@@ -54,6 +54,7 @@ class Config:
 
 CONFIGS: dict[str, Config] = {"baseline": Config("baseline"),
                               "features_v2": Config("features_v2", extra_features=EXTRA_V2),
+                              "features_v4": Config("features_v4", extra_features=EXTRA_V2 + EXTRA_V4),
                               "text_v3": Config("text_v3", extra_features=EXTRA_V2 + EXTRA_V3),
                               "text_v3_w03": Config("text_v3_w03", extra_features=EXTRA_V2 + EXTRA_V3,
                                                     type_weight_power=0.3),
@@ -121,7 +122,7 @@ def prepare(config: Config, progress: Progress | None = None,
     val_rows = train_all[train_all.fold == "val"]
 
     progress.start("build fit frame")
-    fit_frame = build_training_frame(fit_rows)
+    fit_frame = build_training_frame(fit_rows, click_rows=True)
     fit_ref = build_reference(fit_rows)
     progress.done()
 

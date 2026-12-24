@@ -443,7 +443,7 @@ def test_best_run_lowest_val_mdape():
 
 def _stub_split(monkeypatch, train_all, test_frame):
     monkeypatch.setattr(tm, "split", lambda df: (train_all, test_frame))
-    monkeypatch.setattr(tm, "build_training_frame", lambda rows: rows)
+    monkeypatch.setattr(tm, "build_training_frame", lambda rows, click_rows: rows)
     monkeypatch.setattr(tm, "build_reference", lambda rows: None)
     monkeypatch.setattr(tm, "app_views", lambda rows, ref: {tm.PRIMARY_VIEW: rows})
 

@@ -15,7 +15,7 @@ from prepare_data import (
     CATEGORICAL, FEATURES, FOLD_SEED, MAX_VALUE, MIN_VALUE, TARGET, TEST_YEARS,
     add_features, assign_folds, build_reference, build_training_frame, clean, split, to_price,
 )
-from prepare_data import BASE_FEATURES, EXTRA_V2
+from prepare_data import BASE_FEATURES, EXTRA_V2, EXTRA_V4
 from train_models import serve_rows
 
 
@@ -23,7 +23,7 @@ def test_served_features_include_every_extra_v2_feature():
     """FEATURES is the list the served models train and predict on: it must carry the
     validated EXTRA_V2 features on top of BASE_FEATURES, with no duplicates."""
     assert set(EXTRA_V2) <= set(FEATURES)
-    assert FEATURES == BASE_FEATURES + list(EXTRA_V2)
+    assert FEATURES == BASE_FEATURES + list(EXTRA_V2) + list(EXTRA_V4)
     assert len(FEATURES) == len(set(FEATURES))
 
 HERE = Path(__file__).parent
@@ -577,7 +577,10 @@ class TestEstate:
 class TestMetricsFile:
     def test_reports_the_honest_test_years(self):
         m = json.loads((HERE / "models/metrics.json").read_text(encoding="utf-8"))
-        assert m["protocol"]["test_years"] == list(TEST_YEARS)
+        # A model trained with OPENPLOT_FOLD_LOCK also tests on older-year rows: every
+        # listing that matches a locked test unit goes to test, so it cannot leak into fit.
+        years = m["protocol"]["test_years"]
+        assert set(TEST_YEARS) <= set(years) and max(years) == max(TEST_YEARS)
         assert m["protocol"]["validation"] != m["protocol"]["test"]
 
     def test_feature_importance_sums_to_one(self):

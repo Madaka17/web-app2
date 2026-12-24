@@ -136,9 +136,11 @@ BASE_FEATURES = CATEGORICAL + NUMERIC
 EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
 # Read from the listing text (text_facts): plot size in wa, floors, corner.
 EXTRA_V3 = ("land_sqwa", "floors", "corner")
+# Prices of nearby listings weighted by distance and size (see _kernel_features), 2026-12-24.
+EXTRA_V4 = ("kern_unit_ppsqm", "kern_unit_n", "kern_area_ppsqm", "kern_area_n")
 # The served feature list: every model is trained and predicted on this, and the bundle records it.
 # "source" is already in BASE_FEATURES when STALE_FEATURE (it joins CATEGORICAL), so skip it here.
-FEATURES = BASE_FEATURES + list(EXTRA_V2) + list(ROAD_COLS) + [
+FEATURES = BASE_FEATURES + list(EXTRA_V2) + list(EXTRA_V4) + list(ROAD_COLS) + [
     c for c in STALE_COLS if c not in BASE_FEATURES]
 TARGET = "appraisal_value"
 
@@ -192,6 +194,15 @@ KNN_K = 15
 KNN_SZ_POOL = 100
 SIZE_RATIO = (0.7, 1.43)
 KNN_SZ_MIN = 3
+# Kernel comparables: weight = exp(-metres / h_m) * exp(-0.5 * (log size ratio / h_size)^2)
+# over the KERN_POOL nearest. "unit" finds near-identical units in the same building,
+# "area" the neighbourhood's similar sizes. Widest first: each falls back to the one before.
+KERN_POOL = 150
+KERNELS = (("kern_area", 400.0, 0.25), ("kern_unit", 75.0, 0.10))
+# The weight the wider estimate gets, counted in perfectly matching listings.
+KERN_PRIOR = 0.5
+# A neighbour's log price is held within this distance of knn_sz_ppsqm, so one typo cannot dominate.
+KERN_CLIP = 1.0
 # Out-of-fold comparables for fit rows: each row is described by the other folds.
 OOF_FOLDS = 5
 # Stand-in for a fact the listing does not state; trees split it off cleanly.
@@ -690,6 +701,35 @@ def _geo_features(out: pd.DataFrame, ref: dict, fallback: np.ndarray) -> dict:
     return res
 
 
+def _kernel_features(out: pd.DataFrame, ref: dict, chunk: int = 20_000) -> dict:
+    """Weighted mean log ppsqm of nearby listings, and the total weight behind it.
+    Rows without a pin, and bundles whose index stores no areas, keep knn_sz_ppsqm and 0."""
+    parent = out["knn_sz_ppsqm"].to_numpy(dtype=float)
+    res = {}
+    for name, _, _ in KERNELS:
+        res[f"{name}_ppsqm"], res[f"{name}_n"] = parent.copy(), np.zeros(len(out))
+    coords = out[["latitude", "longitude"]].to_numpy(dtype=float)
+    pinned = ~np.isnan(coords).any(axis=1)
+    types = out["collateral_type"].to_numpy()
+    area = out["area_sqm"].to_numpy(dtype=float)
+    for ptype, index in ref["geo"].items():
+        if "area" not in index:
+            continue
+        of_type = np.flatnonzero(pinned & (types == ptype))
+        for start in range(0, len(of_type), chunk):
+            rows = of_type[start:start + chunk]
+            dist, ix = index["tree"].query(np.radians(coords[rows]), k=min(KERN_POOL, len(index["area"])))
+            size = np.log(index["area"][ix] / area[rows][:, None])
+            est = parent[rows]
+            lp = np.clip(index["lppsqm"][ix], est[:, None] - KERN_CLIP, est[:, None] + KERN_CLIP)
+            for name, h_m, h_size in KERNELS:
+                w = np.exp(-dist * EARTH_M / h_m - 0.5 * (size / h_size) ** 2)
+                total = w.sum(axis=1)
+                est = ((w * lp).sum(axis=1) + KERN_PRIOR * est) / (total + KERN_PRIOR)
+                res[f"{name}_ppsqm"][rows], res[f"{name}_n"][rows] = est, total
+    return res
+
+
 def _size_knn(index: dict, area: np.ndarray, dist: np.ndarray, ix: np.ndarray,
               knn_p: np.ndarray, knn_d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Median log ppsqm and farthest distance of the KNN_K nearest listings whose
@@ -814,6 +854,7 @@ def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     out["proj_ppsqm"] = _shrink(lookup(ref["proj"], proj_key, "med"), proj_n, sd, SHRINK["proj"])
     out["proj_n"] = np.nan_to_num(proj_n)
     out = out.assign(**_geo_features(out, ref, sd))
+    out = out.assign(**_kernel_features(out, ref))
     out["proj_area_ratio"] = _proj_area_ratio(out, ref)
     # A house that names (or snaps to) a project is in that estate.
     in_project = out["project_key"].notna() & out["collateral_type"].isin(ESTATE_TYPES)
@@ -841,7 +882,7 @@ def _proj_area_ratio(out: pd.DataFrame, ref: dict) -> np.ndarray:
     return np.nan_to_num(ratio, nan=0.0)
 
 
-def build_training_frame(train: pd.DataFrame) -> pd.DataFrame:
+def build_training_frame(train: pd.DataFrame, click_rows: bool = False) -> pd.DataFrame:
     """Feature rows for fitting, each described only by OTHER rows.
 
     Building the comparable tables from the whole training set would let a row
@@ -854,12 +895,21 @@ def build_training_frame(train: pd.DataFrame) -> pd.DataFrame:
     (mask_optional): the web form rarely knows the project and often not the
     rooms or a map pin, and without this the models read "unknown" as "the
     kind of listing that never states it" instead of "not told".
+
+    With click_rows every pinned row is added a second time as a map click sees it
+    (form_view): the random blanking alone almost never produces that exact view, which
+    is the one the app is used with. Do not cross-validate on such a frame: the two
+    copies of a row would land in different folds.
     """
     rng = np.random.default_rng(FOLD_SEED)
     fold = rng.integers(0, OOF_FOLDS, len(train))
-    parts = [add_features(mask_optional(train[fold == k], rng), build_reference(train[fold != k]))
-             for k in range(OOF_FOLDS)]
-    return pd.concat(parts, ignore_index=True)
+    stated, clicked = [], []
+    for k in range(OOF_FOLDS):
+        ref, rows = build_reference(train[fold != k]), train[fold == k]
+        stated.append(add_features(mask_optional(rows, rng), ref))
+        if click_rows:
+            clicked.append(add_features(form_view(rows[rows["latitude"].notna()]), ref))
+    return pd.concat(stated + clicked, ignore_index=True)
 
 
 # Facts a listing may state but a user of the form may not know, blanked
