@@ -43,6 +43,9 @@ export function targetPatch(target: PriceTarget): Partial<PredictionInput> {
   const patch: Partial<PredictionInput> = { project: undefined, estate: undefined };
   const point = target.point;
   if (!point) return patch;
+  // A picked listing or project replaces the bedrooms of the one picked before it.
+  patch.bedrooms = undefined;
+  patch.bathrooms = undefined;
 
   if (point.kind === "listing") {
     const propertyType = listingPropertyType(point.group);

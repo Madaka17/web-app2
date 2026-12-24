@@ -62,6 +62,7 @@ const listing = (over: Partial<MapListing> = {}): MapListing => ({
   id: "L",
   url: "https://x.co/l",
   title: "Listing",
+  decision: null,
   rawType: "บ้าน",
   group: "house",
   price: 1_000_000,

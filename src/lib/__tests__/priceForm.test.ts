@@ -19,6 +19,7 @@ const listing = (over: Partial<MapListing> = {}): MapListing => ({
   url: "https://example.com/l1",
   title: "Listing",
   rawType: "ที่ดิน",
+  decision: null,
   group: "land",
   price: 3_000_000,
   area: 400,
@@ -64,10 +65,30 @@ describe("targetPatch", () => {
   it("land listing sets type and area but no bedrooms key, and clears project and estate", () => {
     const patch = targetPatch({ lat: 13.75, lng: 100.5, source: "listing", point: listing() });
     expect(patch).toEqual({ propertyType: "land", area: 400 });
-    expect(patch).not.toHaveProperty("bedrooms");
-    expect(patch).not.toHaveProperty("bathrooms");
+    expect(patch.bedrooms).toBeUndefined();
+    expect(patch.bathrooms).toBeUndefined();
     expect(patch.project).toBeUndefined();
     expect(patch.estate).toBeUndefined();
+  });
+
+  it("a second listing with null bedrooms clears the bedrooms of the first", () => {
+    const first = targetPatch({
+      lat: 13.75,
+      lng: 100.5,
+      source: "listing",
+      point: listing({ group: "house", rawType: "บ้าน", bedrooms: 3, bathrooms: 2, area: 120 }),
+    });
+    const second = targetPatch({ lat: 13.75, lng: 100.5, source: "listing", point: listing() });
+    const form = { ...DEFAULT_FORM, ...first, ...second };
+    expect(form.bedrooms).toBeUndefined();
+    expect(form.bathrooms).toBeUndefined();
+  });
+
+  it("a project target clears the bedrooms of an earlier pick", () => {
+    const earlier = { ...DEFAULT_FORM, ...targetPatch({ lat: 13.75, lng: 100.5, source: "listing", point: listing({ group: "house", rawType: "บ้าน", bedrooms: 3, bathrooms: 2 }) }) };
+    const form = { ...earlier, ...targetPatch({ lat: 13.9, lng: 100.6, source: "project", point: project() }) };
+    expect(form.bedrooms).toBeUndefined();
+    expect(form.bathrooms).toBeUndefined();
   });
 
   it("listing sets bedrooms and bathrooms when non-null", () => {
