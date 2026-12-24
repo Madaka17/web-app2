@@ -311,7 +311,7 @@ function ExplanationSection({ data, loading, fmtBaht }) {
   );
 }
 
-export default function PricePanel({ target, onClearTarget, onClose }) {
+export default function PricePanel({ target, onClearTarget, onClose, onPrediction }) {
   const { t } = useLang();
   // Baht amounts use the active language's unit labels.
   const fmtBaht = (value) => formatBaht(value, { million: t('mthb'), baht: t('thb') });
@@ -327,7 +327,7 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
 
   const inCoverage = !target || isInCoverage(target.lat, target.lng);
   const payload = inCoverage ? toPayload(form, target) : null;
-  const { result, resultPayload, running, error } = usePrediction(payload);
+  const { result, resultPayload, running, error } = usePrediction(payload, target?.live);
 
   const point = target?.point ?? null;
   const pointTitle = point ? (point.kind === 'listing' ? point.title : point.name) : null;
@@ -344,7 +344,20 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
   // The stale result belongs to the current target only when its lat and lng match.
   const resultIsCurrent = Boolean(resultPayload) && resultPayload.lat === payload?.lat && resultPayload.lng === payload?.lng;
   // The explanation is fetched only for the result on screen, after its prediction has settled.
-  const explained = useExplanation(showResult && resultIsCurrent ? resultPayload : null);
+  const explained = useExplanation(showResult && resultIsCurrent && !target?.live ? resultPayload : null);
+  // Reported to the 3D map as primitives, so the effect runs only when the estimate changes. The parent passes a stable setter.
+  // Until the price for a moved pin arrives, the last estimate stays up, marked as updating.
+  const reportable = showResult;
+  const reportedArea = reportable ? resultPayload.area : null;
+  const reportedPrice = reportable ? result.predictedPrice : null;
+  const reportedLow = reportable ? result.lowerBound : null;
+  const reportedHigh = reportable ? result.upperBound : null;
+  const reportedLabel = reportable ? `${fmtBaht(result.predictedPrice)}${resultIsCurrent ? '' : ' …'}` : null;
+  useEffect(() => {
+    if (!onPrediction) return;
+    onPrediction(reportedPrice == null ? null : { area: reportedArea, predictedPrice: reportedPrice, lowerBound: reportedLow, upperBound: reportedHigh, label: reportedLabel });
+  }, [onPrediction, reportedArea, reportedPrice, reportedLow, reportedHigh, reportedLabel]);
+  useEffect(() => () => onPrediction?.(null), [onPrediction]);
   const predicted = showResult ? result.predictedPrice : 0;
   const isListing = target?.source === 'listing' && point?.kind === 'listing';
   const priced = isListing && point.group !== 'other';

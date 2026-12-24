@@ -2,19 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import L from 'leaflet';
 import { useLang } from '../i18n.jsx';
 import { clusterByCell, escapeHtml, pinColor, safeHttpUrl } from '../lib/mapData';
-
-// Tile layers for each base map. A base map is one or more layers shown together.
-const ESRI_ATTRIBUTION = 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community';
-const ESRI_IMAGERY = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-const BASE_LAYERS = {
-  hybrid: [
-    { url: ESRI_IMAGERY, attribution: ESRI_ATTRIBUTION },
-    { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', attribution: ESRI_ATTRIBUTION },
-  ],
-  satellite: [{ url: ESRI_IMAGERY, attribution: ESRI_ATTRIBUTION }],
-  street: [{ url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }],
-  terrain: [{ url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', maxNativeZoom: 17, attribution:'Map data &copy; OpenStreetMap contributors, SRTM | Map style &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' }],
-};
+import { BASE_LAYERS } from '../lib/baseLayers';
 
 function tileLayers(baseMap) {
   // A layer with maxNativeZoom shows its last real tiles scaled up past that zoom instead of blank tiles.
@@ -81,7 +69,7 @@ function renderPoints(map, group, points, { onDot, clusterTitle, colorBy }) {
   });
 }
 
-const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, measuring, focus, target, onPick, onSelectPoint, colorBy = 'type' }, ref) {
+const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, measuring, focus, viewRef, target, onPick, onSelectPoint, colorBy = 'type' }, ref) {
   const { t } = useLang();
   const box = useRef(null);
   const mapRef = useRef(null);
@@ -129,7 +117,7 @@ const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, mea
   }));
 
   useEffect(() => {
-    const map = L.map(box.current, { zoomControl: false, attributionControl: true, center: [13.752, 100.52], zoom: 12, minZoom: 6, maxZoom: 18 });
+    const map = L.map(box.current, { zoomControl: false, attributionControl: true, center: viewRef.current ? [viewRef.current.lat, viewRef.current.lng] : [13.752, 100.52], zoom: viewRef.current ? Math.round(viewRef.current.zoom) : 12, minZoom: 6, maxZoom: 18 });
     mapRef.current = map;
     map.attributionControl.setPrefix(false);
     map.createPane('target');
@@ -139,6 +127,10 @@ const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, mea
     map.getContainer().querySelector('.leaflet-bottom.leaflet-left')?.classList.add('map-scale--stats-open');
     groupRef.current = L.layerGroup().addTo(map);
     map.on('moveend zoomend', redraw);
+    map.on('moveend', () => {
+      const { lat, lng } = map.getCenter();
+      viewRef.current = { ...viewRef.current, lat, lng, zoom: map.getZoom() };
+    });
     map.on('click', (event) => {
       if (!measuringRef.current) {
         callbacksRef.current.onPick?.(event.latlng.lat, event.latlng.lng);
@@ -217,8 +209,10 @@ const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, mea
   }, [measuring]);
 
   useEffect(() => {
-    if (focus && mapRef.current) mapRef.current.setView([focus.lat, focus.lng], 15);
-  }, [focus]);
+    if (!focus || !mapRef.current || viewRef.current?.focus === focus) return;
+    viewRef.current = { ...viewRef.current, focus };
+    mapRef.current.setView([focus.lat, focus.lng], 15);
+  }, [focus, viewRef]);
 
   return <div ref={box} className="leaflet-grab" style={{ height: '100%', width: '100%', position: 'relative' }} tabIndex={0} />;
 });

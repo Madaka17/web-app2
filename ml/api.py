@@ -181,6 +181,11 @@ app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 COVERAGE = {"latMin": 13.4, "latMax": 14.3, "lngMin": 99.8, "lngMax": 101.0}
 
 
+@app.errorhandler(413)
+def too_large(_e):
+    return jsonify({"status": "error", "code": "bad_image", "error": "request body is too large"}), 413
+
+
 def _json_body() -> dict | None:
     """The JSON body: {} when absent or unparsable, None when it is not an object."""
     body = request.get_json(silent=True)

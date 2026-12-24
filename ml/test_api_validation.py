@@ -45,7 +45,7 @@ REJECTED = [
      {"json": {"lat": 18.79, "lng": 98.98, "area": 120, "propertyType": "condo"}},
      400, "location is outside the covered area"),
     ("plan-read-body-over-16mb", "post", "/api/plan/read",
-     _raw('{"image": "%s"}' % ("A" * (17 * 1024 * 1024))), 413, None),
+     _raw('{"image": "%s"}' % ("A" * (17 * 1024 * 1024))), 413, "bad_image"),
 ]
 
 
@@ -57,8 +57,7 @@ REJECTED = [
 def test_bad_input_is_rejected_with_a_client_error(client, method, path, kwargs, status, text):
     r = getattr(client, method)(path, **kwargs)
     assert r.status_code == status, r.get_data(as_text=True)[:200]
-    if text is not None:
-        assert text in r.get_data(as_text=True)
+    assert text in r.get_data(as_text=True)
 
 
 def test_valid_map_click_inside_coverage_is_priced(client):

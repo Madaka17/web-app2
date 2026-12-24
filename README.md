@@ -106,10 +106,24 @@ The map uses these tile providers. All are keyless. Each one is attributed on th
   the label layer.
 - **Street:** OpenStreetMap.
 - **Terrain:** OpenTopoMap.
+- **3D view buildings:** OpenFreeMap (`https://tiles.openfreemap.org/planet`,
+  OpenMapTiles and OpenStreetMap data). Its attribution is shown on the 3D map.
 
 For a public production site, check each provider's usage terms before launch.
 The OpenStreetMap tile servers are not for heavy production use, so a busy
 public site should move to a tile host it has agreed terms with.
+
+## 3D view
+
+`/?view=3d` opens the map in 3D: building shapes from OpenFreeMap, one column
+per screen cell of listings (height = median asking price per sqm), and a red
+column at the target that shows the live estimate. Its solid part reaches the
+estimate and its translucent part reaches the upper bound. Drag the red pin to
+move the target. The toggle button on the map switches views and updates the
+query string. Measuring and the city plan are 2D only, so turning either on
+returns to 2D. Browsers without WebGL 2 fall back to 2D with a message.
+
+The 3D view loads MapLibre GL when it opens, so the 2D page does not download it.
 
 ## Template pages
 

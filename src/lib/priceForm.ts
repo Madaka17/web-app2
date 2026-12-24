@@ -22,6 +22,8 @@ export interface PriceTarget {
   lng: number;
   source: "map" | "listing" | "project";
   point?: MapPoint;
+  /** The pin is being dragged, so predictions should follow without the usual pause. */
+  live?: boolean;
 }
 
 export function isInCoverage(lat: number, lng: number): boolean {
