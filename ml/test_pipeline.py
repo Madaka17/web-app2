@@ -911,6 +911,24 @@ def test_load_raw_tags_each_folder_with_its_scrape_date(tmp_path, monkeypatch):
     assert list(raw["snapshot"]) == [pdata.SCRAPE_DATE, "2026-12-12"]
 
 
+@pytest.mark.parametrize("area", [0, None])
+def test_land_without_an_area_uses_its_square_wa(tmp_path, monkeypatch, area):
+    """Baania writes 0 as often as blank; both mean the plot is only given in wa."""
+    row = {"project_name": "Project Alpha", "bedrooms": None, "bathrooms": None, "area_sqm": area,
+           "land_sqwa": 100, "price_thb": 4_000_000, "sub_district": "คลองเตย",
+           "district": "คลองเตย", "province": "กรุงเทพมหานคร",
+           "date_posted": "2026-11-01T00:00:00+00:00", "latitude": 13.7, "longitude": 100.5,
+           "built_year": None, "transit_m": None, "title": "t", "description": "d"}
+    pd.DataFrame([{**row, "property_type": "ที่ดิน"}, {**row, "property_type": "บ้าน"}]
+                 ).to_csv(tmp_path / "baania_listings.csv", index=False)
+    monkeypatch.setattr(pdata, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(pdata, "SOURCES", ("baania",))
+    monkeypatch.setattr(pdata, "EXTRA_DATA", ())
+    areas = pdata.load_raw().set_index("collateral_type")["area_sqm"]
+    assert areas["ที่ดิน"] == 400
+    assert not areas["บ้านเดี่ยว"] > 0  # a plot size is not a floor area
+
+
 # --- tuned params: per-model overrides and run settings ----------------------
 
 def test_build_models_overrides():

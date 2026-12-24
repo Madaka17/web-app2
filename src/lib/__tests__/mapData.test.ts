@@ -112,10 +112,13 @@ describe("normalizeListing", () => {
 
   it("derives area from land_sqwa (1 sq wa = 4 sqm) when area_sqm is null", () => {
     expect(normalizeListing(rawListing({ area_sqm: null, land_sqwa: 100 })).area).toBe(400);
+    // Baania writes 0 for "not stated".
+    expect(normalizeListing(rawListing({ area_sqm: 0, land_sqwa: 100 })).area).toBe(400);
   });
 
   it("gives null area when both area fields are null", () => {
     expect(normalizeListing(rawListing({ area_sqm: null, land_sqwa: null })).area).toBeNull();
+    expect(normalizeListing(rawListing({ area_sqm: 0, land_sqwa: 0 })).area).toBeNull();
   });
 
   it("maps a null sub_district to an empty string", () => {

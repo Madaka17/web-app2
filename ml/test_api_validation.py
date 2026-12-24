@@ -65,3 +65,10 @@ def test_valid_map_click_inside_coverage_is_priced(client):
         "lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo", "bedrooms": 1})
     assert r.status_code == 200
     assert json.loads(r.get_data(as_text=True))["predictedPrice"] > 0
+
+
+def test_map_listing_with_zero_area_is_not_priced_as_a_tiny_one():
+    from score_listings import body_for
+    row = {"property_type": "ที่ดิน", "area_sqm": 0, "land_sqwa": 75, "latitude": 13.9, "longitude": 100.6}
+    assert body_for(row)["area"] == 300
+    assert body_for({**row, "land_sqwa": None}) is None

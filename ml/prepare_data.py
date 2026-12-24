@@ -7,7 +7,7 @@ target is the asking price (price_thb), not a recorded appraisal. Six columns
 are usable as features: collateral_type, district, province, area_sqm, n_units
 (always 1 - listings have no unit count), year (from date_posted).
 
-Sources (all Bangkok + metropolitan area, scraped 2026-09-18):
+Sources (all Bangkok + metropolitan area, scraped 2026-10-08):
   dotproperty, ddproperty, hipflat, baania - used.
   livinginsider - NOT used: its list pages carry a marketing "zone" but no
   district, and the location map the API serves is keyed by district.
@@ -43,7 +43,7 @@ from text_facts import text_facts
 
 DATA_DIR = Path(__file__).parent.parent / "Data"
 SOURCES = ("dotproperty", "ddproperty", "hipflat", "baania")
-SCRAPE_DATE = "2026-09-18"
+SCRAPE_DATE = "2026-10-08"
 # Extra scrape folders read after the defaults, e.g. "dir|2026-12-12;dir2|2027-01-03".
 # Later entries win ties in drop_duplicates(keep="last"). Unset -> no extra data.
 def _parse_extra_data(raw: str) -> tuple:
@@ -356,8 +356,9 @@ def load_raw() -> pd.DataFrame:
                              usecols=lambda c: c in cols or c == "land_sqwa")
             df["property_type"] = df["property_type"].replace(TYPE_ALIASES)
             if "land_sqwa" in df:
-                # Land listings on baania give plot size in wa only (1 wa = 4 sqm).
-                land = (df["property_type"] == "ที่ดิน") & df["area_sqm"].isna()
+                # Land listings on baania give plot size in wa only (1 wa = 4 sqm), with
+                # area_sqm either empty or 0.
+                land = (df["property_type"] == "ที่ดิน") & ~(df["area_sqm"] > 0)
                 df.loc[land, "area_sqm"] = df.loc[land, "land_sqwa"] * 4
             if src == "hipflat":
                 df["date_posted"] = df["date_posted"].fillna(scrape_date)

@@ -131,7 +131,7 @@ function groupOf(rawType: string): TypeGroup {
 }
 
 export function normalizeListing(raw: RawListing, decisions: Record<string, DecisionLabel> = {}): MapListing {
-  const area = raw.area_sqm ?? (raw.land_sqwa != null ? raw.land_sqwa * SQM_PER_SQWA : null);
+  const area = raw.area_sqm || (raw.land_sqwa ? raw.land_sqwa * SQM_PER_SQWA : null);
   return {
     kind: "listing",
     id: raw.listing_id,
