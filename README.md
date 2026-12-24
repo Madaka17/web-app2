@@ -135,6 +135,23 @@ The `/privacy-policy` and `/terms-of-service` pages still show the template's
 invented sample content. It is not real. Replace it before this site goes
 public.
 
+## Price growth index
+
+The "future price" section reads `src/data/priceGrowth.json`, built from the Bank of Thailand residential price index for Bangkok and vicinities via BIS. Refresh it once a quarter, after BIS publishes new data, from the repo root with `python -I Data/fetch_price_index.py`. The script needs network access to data.bis.org, and it exits without touching the file if a series is missing, has a gap, or is too short. The land series ends in 2024-12, so the panel says so when the index is more than a year old.
+
+How the price is moved: today's estimate times the median of the latest 60 N-year changes gives the middle. The lowest and highest N-year change since 2008 give the index range, which is combined with today's 80% range in quadrature on the log scale (`src/lib/forecast.ts`).
+
+`--backtest` forecasts each past month from the months before it. Results on the data of 2026-12-24, for the index alone:
+
+| type | real change inside the range, 1 / 2 / 3 years | middle too high by, 1 / 2 / 3 years |
+|---|---|---|
+| condo | 98% / 88% / 84% | 1.3% / 3.7% / 8.0% |
+| house | 100% / 92% / 89% | 1.2% / 2.1% / 2.2% |
+| townhouse | 99% / 97% / 100% | 1.4% / 2.7% / 4.8% |
+| land | 97% / 76% / 82% | 1.5% / 3.6% / 7.5% |
+
+The history has only one long upswing and no crash like 1997, so these figures say little about a severe downturn.
+
 ## Development
 
 ```bash

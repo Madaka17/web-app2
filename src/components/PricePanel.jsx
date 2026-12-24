@@ -8,7 +8,9 @@ import { getHealth } from '../lib/api';
 import { usePrediction } from '../lib/usePrediction.js';
 import { useExplanation } from '../lib/useExplanation.js';
 import { barWidth, groupLabelKey, signedPct } from '../lib/explanation';
-import { YEAR_MAX, YEAR_MIN } from '../lib/defaults';
+import { forecastPrice, indexIsStale } from '../lib/forecast';
+import { DEFAULT_YEAR, YEAR_MAX, YEAR_MIN } from '../lib/defaults';
+import growth from '../data/priceGrowth.json';
 
 // Served model does not use land_sqwa, floors or corner yet (text_v3 rejected 2026-12-02).
 const SHOW_PLOT_FACTS = false;
@@ -247,6 +249,69 @@ function SelectField({ label, value, onChange, children }) {
         {children}
       </select>
     </div>
+  );
+}
+
+const FORECAST_YEARS = [1, 2, 3];
+const FORECAST_SOURCE = growth.source;
+
+// Today's estimate moved by the past growth of the price index, for 1, 2 or 3 years ahead.
+export function ForecastSection({ estimate, propertyType }) {
+  const { t } = useLang();
+  const fmtBaht = (value) => formatBaht(value, { million: t('mthb'), baht: t('thb') });
+  const [years, setYears] = useState(1);
+  const f = forecastPrice(estimate, propertyType, years);
+  if (!f) return null;
+  return (
+    <Section title={t('forecastTitle')} icon={TrendingUp}>
+      <div className="space-y-3 rounded-2xl border border-line bg-white p-4 shadow-sm">
+        <div role="group" aria-label={t('forecastGroup')} className="grid grid-cols-3 gap-1.5">
+          {FORECAST_YEARS.map((y) => {
+            const active = years === y;
+            return (
+              <button
+                key={y}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setYears(y)}
+                className={`min-h-10 rounded-lg px-1 text-xs font-semibold transition-colors ${active ? 'bg-[#DC2626] text-white' : 'border border-line bg-white text-ink-secondary hover:bg-surface-soft'}`}
+              >
+                {t(`forecastY${y}`)}
+              </button>
+            );
+          })}
+        </div>
+        <div>
+          <p className="font-display text-2xl font-extrabold text-ink-primary tabular-nums">{`${fmtBaht(f.low)} – ${fmtBaht(f.high)}`}</p>
+          <p className="mt-1 text-xs text-ink-secondary">
+            {t('forecastMid')}: <span className="font-semibold tabular-nums text-ink-primary">{fmtBaht(f.mid)}</span>
+            <span className="ml-2 tabular-nums">{`${t('forecastChange')} ${signedPct(f.growthPct)}`}</span>
+          </p>
+        </div>
+        <p className="text-xs text-ink-secondary">
+          {t('forecastUpShare').replace('{n}', String(years)).replace('{pct}', String(f.upPct))}
+        </p>
+        {indexIsStale(f.indexTo) && (
+          <p className="flex items-start gap-1.5 text-[11px] text-amber-700">
+            <Info size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <span>{t('forecastIndexEnds').replace('{month}', f.indexTo)}</span>
+          </p>
+        )}
+        <details className="text-xs">
+          <summary className="cursor-pointer text-ink-secondary">{t('forecastHow')}</summary>
+          <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-ink-secondary">
+            <li>{t('forecastStep1')}</li>
+            <li>{t('forecastStep2')}</li>
+            <li>{t('forecastStep3')}</li>
+            <li>{t('forecastStep4')}</li>
+          </ol>
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-muted">{t('forecastNote')}</p>
+          <a href={FORECAST_SOURCE} target="_blank" rel="noreferrer" className="mt-2 inline-block text-[11px] font-semibold text-[#DC2626] underline">
+            {t('forecastSource')}
+          </a>
+        </details>
+      </div>
+    </Section>
   );
 }
 
@@ -609,6 +674,13 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
                 </div>
               )}
             </div>
+
+            {resultPayload && resultPayload.year === DEFAULT_YEAR && (
+              <ForecastSection
+                estimate={{ predictedPrice: result.predictedPrice, lowerBound: result.lowerBound, upperBound: result.upperBound }}
+                propertyType={resultPayload.propertyType}
+              />
+            )}
 
             <Section title={t('comparables')} icon={Scale}>
               <ul className="divide-y divide-line rounded-2xl border border-line">
