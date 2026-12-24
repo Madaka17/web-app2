@@ -19,6 +19,7 @@ const listing = (over: Partial<MapListing> = {}): MapListing => ({
   url: "https://example.com/l1",
   title: "Listing",
   rawType: "ที่ดิน",
+  decision: null,
   group: "land",
   price: 3_000_000,
   area: 400,
@@ -64,10 +65,30 @@ describe("targetPatch", () => {
   it("land listing sets type and area but no bedrooms key, and clears project and estate", () => {
     const patch = targetPatch({ lat: 13.75, lng: 100.5, source: "listing", point: listing() });
     expect(patch).toEqual({ propertyType: "land", area: 400 });
-    expect(patch).not.toHaveProperty("bedrooms");
-    expect(patch).not.toHaveProperty("bathrooms");
+    expect(patch.bedrooms).toBeUndefined();
+    expect(patch.bathrooms).toBeUndefined();
     expect(patch.project).toBeUndefined();
     expect(patch.estate).toBeUndefined();
+  });
+
+  it("a second listing with null bedrooms clears the bedrooms of the first", () => {
+    const first = targetPatch({
+      lat: 13.75,
+      lng: 100.5,
+      source: "listing",
+      point: listing({ group: "house", rawType: "บ้าน", bedrooms: 3, bathrooms: 2, area: 120 }),
+    });
+    const second = targetPatch({ lat: 13.75, lng: 100.5, source: "listing", point: listing() });
+    const form = { ...DEFAULT_FORM, ...first, ...second };
+    expect(form.bedrooms).toBeUndefined();
+    expect(form.bathrooms).toBeUndefined();
+  });
+
+  it("a project target clears the bedrooms of an earlier pick", () => {
+    const earlier = { ...DEFAULT_FORM, ...targetPatch({ lat: 13.75, lng: 100.5, source: "listing", point: listing({ group: "house", rawType: "บ้าน", bedrooms: 3, bathrooms: 2 }) }) };
+    const form = { ...earlier, ...targetPatch({ lat: 13.9, lng: 100.6, source: "project", point: project() }) };
+    expect(form.bedrooms).toBeUndefined();
+    expect(form.bathrooms).toBeUndefined();
   });
 
   it("listing sets bedrooms and bathrooms when non-null", () => {
@@ -179,6 +200,38 @@ describe("toPayload", () => {
   it("keeps an optional blank field undefined", () => {
     expect(toPayload({ ...DEFAULT_FORM, bedrooms: undefined }, null).bedrooms).toBeUndefined();
     expect(toPayload({ ...DEFAULT_FORM, buildingAge: undefined }, null).buildingAge).toBeUndefined();
+  });
+
+  it("sends landSqwa and floors for a house", () => {
+    const payload = toPayload({ ...DEFAULT_FORM, propertyType: "house", landSqwa: 50, floors: 2 }, null);
+    expect(payload.landSqwa).toBe(50);
+    expect(payload.floors).toBe(2);
+  });
+
+  it("omits landSqwa, floors and corner for a condo", () => {
+    const payload = toPayload({ ...DEFAULT_FORM, propertyType: "condo", landSqwa: 50, floors: 2, corner: true }, null);
+    expect(payload.landSqwa).toBeUndefined();
+    expect(payload.floors).toBeUndefined();
+    expect(payload.corner).toBeUndefined();
+  });
+
+  it("keeps landSqwa and corner for land but drops floors", () => {
+    const payload = toPayload({ ...DEFAULT_FORM, propertyType: "land", landSqwa: 400, floors: 2, corner: true }, null);
+    expect(payload.landSqwa).toBe(400);
+    expect(payload.corner).toBe(true);
+    expect(payload.floors).toBeUndefined();
+  });
+
+  it("sends corner only when ticked", () => {
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", corner: false }, null).corner).toBeUndefined();
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", corner: true }, null).corner).toBe(true);
+  });
+
+  it("clamps landSqwa to 5-20000 and floors to an integer 1-5", () => {
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", landSqwa: 1 }, null).landSqwa).toBe(5);
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", landSqwa: 99999 }, null).landSqwa).toBe(20000);
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", floors: 9 }, null).floors).toBe(5);
+    expect(toPayload({ ...DEFAULT_FORM, propertyType: "house", floors: 2.4 }, null).floors).toBe(2);
   });
 
   it("falls back to the default for a non-finite required value", () => {

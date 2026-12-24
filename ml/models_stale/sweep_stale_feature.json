@@ -1,0 +1,44 @@
+{
+  "runs": [
+    {
+      "k": null,
+      "val_mdape": 12.924568723657778,
+      "val_mdape_by_type": {
+        "คอนโด": 10.909324456538478,
+        "ทาวน์เฮ้าส์": 16.14300852499155,
+        "ที่ดิน": 31.076354319890275,
+        "บ้านเดี่ยว": 18.701313346763435
+      },
+      "weights": {
+        "CatBoost": 0.3,
+        "LightGBM": 0.55,
+        "XGBoost": 0.15
+      },
+      "fit_rows": 182686,
+      "stale_days": null,
+      "stale": null,
+      "fit_clean": null,
+      "dedupe": true
+    }
+  ],
+  "best": {
+    "k": null,
+    "val_mdape": 12.924568723657778,
+    "val_mdape_by_type": {
+      "คอนโด": 10.909324456538478,
+      "ทาวน์เฮ้าส์": 16.14300852499155,
+      "ที่ดิน": 31.076354319890275,
+      "บ้านเดี่ยว": 18.701313346763435
+    },
+    "weights": {
+      "CatBoost": 0.3,
+      "LightGBM": 0.55,
+      "XGBoost": 0.15
+    },
+    "fit_rows": 182686,
+    "stale_days": null,
+    "stale": null,
+    "fit_clean": null,
+    "dedupe": true
+  }
+}

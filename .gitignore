@@ -50,3 +50,6 @@ __pycache__/
 ml/train_logs/
 ml/models/ocr/
 ml/test_data/plans/
+
+# OpenStreetMap extracts (raw pbf + built road index)
+Data/osm/

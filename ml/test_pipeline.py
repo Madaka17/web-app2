@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import joblib
@@ -14,7 +15,7 @@ from prepare_data import (
     CATEGORICAL, FEATURES, FOLD_SEED, MAX_VALUE, MIN_VALUE, TARGET, TEST_YEARS,
     add_features, assign_folds, build_reference, build_training_frame, clean, split, to_price,
 )
-from prepare_data import BASE_FEATURES, EXTRA_V2
+from prepare_data import BASE_FEATURES, EXTRA_V2, EXTRA_V4
 from train_models import serve_rows
 
 
@@ -22,7 +23,7 @@ def test_served_features_include_every_extra_v2_feature():
     """FEATURES is the list the served models train and predict on: it must carry the
     validated EXTRA_V2 features on top of BASE_FEATURES, with no duplicates."""
     assert set(EXTRA_V2) <= set(FEATURES)
-    assert FEATURES == BASE_FEATURES + list(EXTRA_V2)
+    assert FEATURES == BASE_FEATURES + list(EXTRA_V2) + list(EXTRA_V4)
     assert len(FEATURES) == len(set(FEATURES))
 
 HERE = Path(__file__).parent
@@ -191,6 +192,14 @@ class TestDerivedFeatures:
         derived = add_features(out, build_reference(out))
         assert np.isfinite(derived["area_per_unit"]).all()
 
+    def test_text_facts_are_numeric_and_unknown_when_absent(self, sample):
+        out, _ = clean(sample)
+        derived = add_features(out, build_reference(out))
+        for col in pdata.EXTRA_V3:
+            assert (derived[col] == pdata.UNKNOWN).all()
+        stated = out.assign(floors=2.0)
+        assert (add_features(stated, build_reference(out))["floors"] == 2.0).all()
+
 
 class TestTrainingFrame:
     def test_keeps_every_training_row(self, sample):
@@ -319,6 +328,50 @@ class TestApi:
         assert r.status_code == 200
         assert r.get_json()["predictedPrice"] > 0
 
+    def test_house_accepts_land_size_and_floors(self, client):
+        r = client.post("/api/predict", json={
+            "subdistrictId": "103301", "area": 120, "propertyType": "house",
+            "landSqwa": 50, "floors": 2})
+        assert r.status_code == 200
+
+    def test_bad_land_size_is_named_in_the_error(self, client):
+        r = client.post("/api/predict", json={
+            "subdistrictId": "103301", "area": 120, "propertyType": "house", "landSqwa": "abc"})
+        assert r.status_code == 400
+        assert "landSqwa" in r.get_json()["error"]
+
+    def test_out_of_range_or_fractional_floors_is_named_in_the_error(self, client):
+        for floors in (9, 2.5):
+            r = client.post("/api/predict", json={
+                "subdistrictId": "103301", "area": 120, "propertyType": "house", "floors": floors})
+            assert r.status_code == 400
+            assert "floors" in r.get_json()["error"]
+
+    def test_land_size_floors_and_corner_reach_the_features_for_a_house(self):
+        from api import _priced
+        err, p = _priced({"subdistrictId": "103301", "area": 120, "propertyType": "house",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == 50 and f["floors"] == 2 and f["corner"] == 1.0
+
+    def test_floors_are_dropped_for_land_but_corner_and_size_are_kept(self):
+        from api import _priced
+        err, p = _priced({"subdistrictId": "103301", "area": 400, "propertyType": "land",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == 50 and f["corner"] == 1.0
+        assert f["floors"] == -1
+
+    def test_condo_drops_land_fields_to_unknown(self):
+        from api import _priced
+        err, p = _priced({"lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo",
+                          "landSqwa": 50, "floors": 2, "corner": True})
+        assert err is None
+        f = p["featured"].iloc[0]
+        assert f["land_sqwa"] == -1 and f["floors"] == -1 and f["corner"] == -1
+
     def test_village_search_finds_an_estate_by_name(self, client):
         body = client.get("/api/projects?q=พฤกษา").get_json()
         assert body["total"] > 0
@@ -390,14 +443,20 @@ class TestApi:
         assert r.status_code == 200
         body = r.get_json()
         seg = body["meta"]["collateral_type"]
-        table = bundle["decision"]["calibration_dropdown"]
+        # The API serves the v2 learned-confidence table when the bundle has it,
+        # and the v1 WQS table otherwise. Either way the dropdown table is used.
+        if "decision_v2" in bundle and "confidence" in bundle:
+            table = bundle["decision_v2"]["calibration_dropdown"]
+        else:
+            table = bundle["decision"]["calibration_dropdown"]
         expected = table.get(seg, table["__default__"])
         assert body["decision"]["alpha"] == expected["alpha"]
         assert body["decision"]["beta"] == expected["beta"]
 
     def test_missing_decision_table_gives_null(self, client, monkeypatch):
         import api
-        slim = {k: v for k, v in api.BUNDLE.items() if k != "decision"}
+        no_tables = {"decision", "decision_v2", "confidence"}
+        slim = {k: v for k, v in api.BUNDLE.items() if k not in no_tables}
         monkeypatch.setattr(api, "BUNDLE", slim)
         r = client.post("/api/predict", json={
             "lat": 13.7245, "lng": 100.56, "area": 40, "propertyType": "condo"})
@@ -518,7 +577,10 @@ class TestEstate:
 class TestMetricsFile:
     def test_reports_the_honest_test_years(self):
         m = json.loads((HERE / "models/metrics.json").read_text(encoding="utf-8"))
-        assert m["protocol"]["test_years"] == list(TEST_YEARS)
+        # A model trained with OPENPLOT_FOLD_LOCK also tests on older-year rows: every
+        # listing that matches a locked test unit goes to test, so it cannot leak into fit.
+        years = m["protocol"]["test_years"]
+        assert set(TEST_YEARS) <= set(years) and max(years) == max(TEST_YEARS)
         assert m["protocol"]["validation"] != m["protocol"]["test"]
 
     def test_feature_importance_sums_to_one(self):
@@ -636,3 +698,377 @@ class TestFeaturesV2:
             warnings.simplefilter("error", RuntimeWarning)
             f = add_features(probe, ref)
         assert f["proj_area_ratio"].iloc[0] == 0.0
+
+
+def _listing(source, price, area=35.0, bedrooms=1.0, posted="2026-11-01T00:00:00+00:00",
+             district="วัฒนา", ptype="ห้องชุด (คอนโดมิเนียม)", project_key="towerA"):
+    return {"property_type": ptype, "district": district, "area_sqm": area,
+            "bedrooms": bedrooms, "price_thb": price, "source": source, "date_posted": posted,
+            "project_key": project_key}
+
+
+def test_dedupe_near_drops_cross_site_copy():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=35.0),
+        _listing("hipflat", 2_020_000, area=35.4),
+    ])
+    assert len(pdata.dedupe_near(df)) == 1
+
+
+def test_dedupe_near_keeps_distinct_units():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=35.0),
+        _listing("hipflat", 2_100_000, area=35.4),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_keeps_same_site_pair():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("dotproperty", 2_020_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_chain_not_transitive():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("hipflat", 2_025_000),
+        _listing("ddproperty", 2_050_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_clean_reports_near_dup_count(sample):
+    df = sample.copy()
+    df.attrs["dropped_near_dup"] = 3
+    _, report = clean(df)
+    assert report["dropped_near_dup"] == 3
+
+
+def test_clean_report_omits_near_dup_when_not_recorded(sample):
+    _, report = clean(sample.copy())
+    assert "dropped_near_dup" not in report
+
+
+def test_dedupe_near_nan_bedrooms_group():
+    merged = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, bedrooms=np.nan),
+        _listing("hipflat", 2_020_000, bedrooms=np.nan),
+    ])
+    assert len(pdata.dedupe_near(merged)) == 1
+    # A NaN-bedroom row and a 1-bed row are different groups: both stay.
+    apart = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, bedrooms=np.nan),
+        _listing("hipflat", 2_020_000, bedrooms=1.0),
+    ])
+    assert len(pdata.dedupe_near(apart)) == 2
+
+
+def test_dedupe_near_keeps_latest():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, posted="2026-11-01T00:00:00+00:00"),
+        _listing("hipflat", 2_010_000, posted="2026-11-05T00:00:00+00:00"),
+    ])
+    out = pdata.dedupe_near(df)
+    assert len(out) == 1
+    assert out["source"].iloc[0] == "hipflat"
+
+
+def test_dedupe_near_same_source_in_cluster():
+    # Sorted by price: dotproperty 2.000M opens a cluster, hipflat 2.010M joins it (within
+    # 1.5% and a new source). The second dotproperty at 2.020M is within tolerance of the
+    # anchor but its source is already in the cluster, so it opens a new cluster.
+    # Clusters: {dotproperty 2.000M, hipflat 2.010M} -> 1 row kept; {dotproperty 2.020M} -> 1 row.
+    # Total: 2.
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000),
+        _listing("hipflat", 2_010_000),
+        _listing("dotproperty", 2_020_000),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+
+
+def test_dedupe_near_different_projects_kept():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, project_key="towerA"),
+        _listing("hipflat", 2_000_000, project_key="towerB"),
+    ])
+    assert len(pdata.dedupe_near(df)) == 2
+    # An unknown project does not block a merge.
+    unknown = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, project_key=None),
+        _listing("hipflat", 2_000_000, project_key="towerB"),
+    ])
+    assert len(pdata.dedupe_near(unknown)) == 1
+
+
+def test_dedupe_near_leaves_unkeyed_rows_untouched():
+    df = pd.DataFrame([
+        _listing("dotproperty", 2_000_000, area=np.nan),
+        _listing("hipflat", 2_000_000, area=np.nan),
+        _listing("dotproperty", 2_000_000, ptype=np.nan),
+        _listing("hipflat", 2_000_000, district=None),
+    ])
+    out = pdata.dedupe_near(df)
+    assert len(out) == 4
+
+
+def test_type_weight_power_default_zero():
+    """The served model is trained without type weighting: per-type validation rejected
+    power 0.3 and 0.5, so the winner is power 0, which makes type_weights return None."""
+    import train_models
+    assert train_models.TYPE_WEIGHT_POWER == 0.0
+
+
+# --- ensemble weight pick (MdAPE option) and recency weights ----------------
+
+def _old_inline_r2_pick(val_pred, y_val, min_weight=0.10):
+    """Reference copy of the inline grid loop that main() ran before Task 3.
+    Kept as the oracle: metric="R2" must reproduce it exactly."""
+    from train_models import metrics
+    best, best_r2 = None, -np.inf
+    grid = np.arange(0, 1.01, 0.05)
+    for wc in grid:
+        for wl in grid:
+            wx = 1 - wc - wl
+            if wx < -1e-9:
+                continue
+            wx = max(wx, 0.0)
+            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
+            r2 = metrics(y_val, blend)["R2"]
+            if min(wc, wl, wx) < min_weight - 1e-9:
+                continue
+            if r2 > best_r2:
+                best_r2, best = r2, (float(round(wc, 2)), float(round(wl, 2)), float(round(wx, 2)))
+    return {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}
+
+
+def test_pick_weights_r2_matches_old():
+    from train_models import pick_weights
+    rng = np.random.default_rng(7)
+    y_val = rng.uniform(1e6, 9e6, 300)
+    val_pred = {
+        "CatBoost": y_val * rng.normal(1.0, 0.10, 300),
+        "LightGBM": y_val * rng.normal(1.05, 0.15, 300),
+        "XGBoost": y_val * rng.normal(0.95, 0.20, 300),
+    }
+    weights, _ = pick_weights(val_pred, y_val, metric="R2")
+    assert weights == _old_inline_r2_pick(val_pred, y_val)
+
+
+def test_pick_weights_mdape():
+    from train_models import pick_weights
+    rng = np.random.default_rng(3)
+    y_val = rng.uniform(1e6, 9e6, 200)
+    val_pred = {"CatBoost": y_val.copy(), "LightGBM": 1.3 * y_val, "XGBoost": 1.3 * y_val}
+    weights, _ = pick_weights(val_pred, y_val, metric="MdAPE")
+    assert weights["CatBoost"] == max(weights.values())
+    assert weights["CatBoost"] == pytest.approx(0.80)
+    assert all(w >= 0.10 - 1e-9 for w in weights.values())
+    assert pick_weights(val_pred, y_val, metric="MdAPE") == (weights, _)
+
+
+def test_recency_weights():
+    from train_models import recency_weights
+    snap = pd.Series(["2026-09-18"] * 3 + ["2026-12-12"])
+    w = recency_weights(snap, 3.0)
+    assert np.allclose(w, np.array([1, 1, 1, 3]) / 1.5)
+    assert w.mean() == pytest.approx(1.0)
+    assert recency_weights(snap, 1.0) is None
+    assert recency_weights(pd.Series(["2026-09-18"] * 4), 3.0) is None
+
+
+def test_snapshot_survives_training_frame(sample):
+    out, _ = clean(sample.assign(snapshot=["2026-09-18"] * 4 + ["2026-12-12"] * 4))
+    train, _ = split(out)
+    frame = build_training_frame(train)
+    assert "snapshot" in frame.columns
+    # build_training_frame reorders rows by fold, so compare as a multiset of
+    # (area, snapshot) pairs: each row must keep its own snapshot.
+    assert sorted(zip(frame.area_sqm, frame.snapshot)) == sorted(zip(train.area_sqm, train.snapshot))
+
+
+def test_load_raw_tags_each_folder_with_its_scrape_date(tmp_path, monkeypatch):
+    """Default folder gets SCRAPE_DATE; an OPENPLOT_EXTRA_DATA folder gets its own date."""
+    def write(directory, price):
+        directory.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([{
+            "project_name": "P", "property_type": "คอนโด", "bedrooms": 1, "bathrooms": 1,
+            "area_sqm": 40.0, "price_thb": price, "sub_district": "คลองเตย",
+            "district": "คลองเตย", "province": "กรุงเทพมหานคร",
+            "date_posted": "2026-11-01T00:00:00+00:00", "latitude": 13.7, "longitude": 100.5,
+            "built_year": 2560, "transit_m": 300, "title": "t", "description": "d",
+        }]).to_csv(directory / "baania_listings.csv", index=False)
+    default, extra = tmp_path / "default", tmp_path / "extra"
+    write(default, 3_000_000)
+    write(extra, 3_100_000)
+    monkeypatch.setattr(pdata, "DATA_DIR", default)
+    monkeypatch.setattr(pdata, "SOURCES", ("baania",))
+    monkeypatch.setattr(pdata, "EXTRA_DATA", ((extra, "2026-12-12"),))
+    raw = pdata.load_raw()
+    assert list(raw["snapshot"]) == [pdata.SCRAPE_DATE, "2026-12-12"]
+
+
+@pytest.mark.parametrize("area", [0, None])
+def test_land_without_an_area_uses_its_square_wa(tmp_path, monkeypatch, area):
+    """Baania writes 0 as often as blank; both mean the plot is only given in wa."""
+    row = {"project_name": "Project Alpha", "bedrooms": None, "bathrooms": None, "area_sqm": area,
+           "land_sqwa": 100, "price_thb": 4_000_000, "sub_district": "คลองเตย",
+           "district": "คลองเตย", "province": "กรุงเทพมหานคร",
+           "date_posted": "2026-11-01T00:00:00+00:00", "latitude": 13.7, "longitude": 100.5,
+           "built_year": None, "transit_m": None, "title": "t", "description": "d"}
+    pd.DataFrame([{**row, "property_type": "ที่ดิน"}, {**row, "property_type": "บ้าน"}]
+                 ).to_csv(tmp_path / "baania_listings.csv", index=False)
+    monkeypatch.setattr(pdata, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(pdata, "SOURCES", ("baania",))
+    monkeypatch.setattr(pdata, "EXTRA_DATA", ())
+    areas = pdata.load_raw().set_index("collateral_type")["area_sqm"]
+    assert areas["ที่ดิน"] == 400
+    assert not areas["บ้านเดี่ยว"] > 0  # a plot size is not a floor area
+
+
+# --- tuned params: per-model overrides and run settings ----------------------
+
+def test_build_models_overrides():
+    from train_models import build_models
+    base = build_models()
+    tuned = build_models(overrides={"LightGBM": {"num_leaves": 63}})
+    assert tuned["LightGBM"].get_params()["num_leaves"] == 63
+    assert tuned["LightGBM"].get_params()["learning_rate"] == base["LightGBM"].get_params()["learning_rate"]
+    assert tuned["CatBoost"].get_params() == base["CatBoost"].get_params()
+    assert tuned["XGBoost"].get_params() == base["XGBoost"].get_params()
+    with pytest.raises(ValueError) as err:
+        build_models(overrides={"LightGBM": {"bogus": 1}})
+    assert "LightGBM" in str(err.value) and "bogus" in str(err.value)
+    with pytest.raises(ValueError, match="Ridge"):
+        build_models(overrides={"Ridge": {"alpha": 1.0}})
+
+
+def test_build_models_accepts_catboost_tuned_keys():
+    from train_models import build_models
+    m = build_models(overrides={"CatBoost": {"random_strength": 1.5, "bagging_temperature": 0.3}})
+    assert m["CatBoost"].get_params()["random_strength"] == 1.5
+
+
+def test_run_settings_reads_params_file(tmp_path):
+    from train_models import run_settings
+    p = tmp_path / "params.json"
+    p.write_text(json.dumps({"recent_weight": 2.0, "weight_metric": "MdAPE",
+                             "overrides": {"LightGBM": {"num_leaves": 63}}}), encoding="utf-8")
+    assert run_settings({"OPENPLOT_PARAMS": str(p)}) == {
+        "recent_weight": 2.0, "weight_metric": "MdAPE", "overrides": {"LightGBM": {"num_leaves": 63}}}
+
+
+def test_run_settings_defaults_without_env():
+    from train_models import run_settings
+    assert run_settings({}) == {"recent_weight": 1.0, "weight_metric": "R2", "overrides": {}}
+
+
+def test_run_settings_explicit_env_wins_over_params_file(tmp_path):
+    from train_models import run_settings
+    p = tmp_path / "params.json"
+    p.write_text(json.dumps({"recent_weight": 2.0, "weight_metric": "MdAPE"}), encoding="utf-8")
+    env = {"OPENPLOT_PARAMS": str(p), "OPENPLOT_RECENT_WEIGHT": "1.5", "OPENPLOT_WEIGHT_METRIC": "R2"}
+    s = run_settings(env)
+    assert s["recent_weight"] == 1.5 and s["weight_metric"] == "R2"
+
+
+@pytest.mark.parametrize("env", [
+    {"OPENPLOT_WEIGHT_METRIC": "RMSE"},
+    {"OPENPLOT_RECENT_WEIGHT": "0"},
+    {"OPENPLOT_RECENT_WEIGHT": "-2"},
+    {"OPENPLOT_RECENT_WEIGHT": "abc"},
+])
+def test_run_settings_rejects_bad_values(env):
+    from train_models import run_settings
+    with pytest.raises(ValueError):
+        run_settings(env)
+
+
+# --- progress reporting for the full training run ----------------------------
+
+class _RecordingProgress:
+    def __init__(self):
+        self.events = []
+
+    def start(self, step):
+        self.events.append(("start", step))
+
+    def done(self, note=""):
+        self.events.append(("done", None))
+
+
+def test_build_frames_reports_fit_and_val_test_steps():
+    """build_frames must start and finish both STEPS entries it covers, in order,
+    so main() reports every training step and train_watch sees the run finish."""
+    import train_models
+    from test_tune_experiment import _synthetic
+    rec = _RecordingProgress()
+    frames = train_models.build_frames(clean(_synthetic())[0], progress=rec)
+    assert "test_views" in frames
+    assert rec.events == [("start", "build fit frame"), ("done", None),
+                          ("start", "build val/test views"), ("done", None)]
+
+
+def test_train_watch_marks_a_full_run_done():
+    """A log written by the real Progress class for every STEPS entry, in main()
+    order, must parse as status "done" with all steps done."""
+    import importlib.machinery
+    import importlib.util
+    import io
+    import train_models
+    from progress import Progress
+    pytest.importorskip("tkinter")  # the venv Python may be built without Tk
+    spec = importlib.util.spec_from_file_location("train_watch", HERE / "train_watch.pyw",
+                                                  loader=importlib.machinery.SourceFileLoader("train_watch", str(HERE / "train_watch.pyw")))  # .pyw has no loader on Linux
+    watch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(watch)
+
+    buf = io.StringIO()
+    ticks = iter(range(10_000))
+    prog = Progress(train_models.STEPS, stream=buf, clock=lambda: float(next(ticks)))
+    for step in train_models.STEPS:
+        prog.start(step)
+        prog.done()
+    state = watch.parse_log(buf.getvalue())
+    assert state["total"] == len(train_models.STEPS) == 13
+    assert state["status"] == "done"
+    assert sorted(i for i, s in state["steps"].items() if s["status"] == "done") == list(range(1, 14))
+    assert state["steps"][3]["name"] == "build val/test views"
+
+
+def test_main_does_not_write_recent_weight_to_environ(monkeypatch, tmp_path):
+    """main() passes the recency weight explicitly; it must not leave it in os.environ."""
+    import train_models as tm
+    monkeypatch.delenv("OPENPLOT_RECENT_WEIGHT", raising=False)
+    monkeypatch.setattr(tm, "OUT", tmp_path)
+
+    class _Stop(Exception):
+        pass
+
+    def _stop(*_a, **_k):
+        raise _Stop
+
+    monkeypatch.setattr(tm, "load_raw", _stop)
+    try:
+        with pytest.raises(_Stop):
+            tm.main()
+        assert "OPENPLOT_RECENT_WEIGHT" not in os.environ
+    finally:
+        os.environ.pop("OPENPLOT_RECENT_WEIGHT", None)
+
+
+def test_malformed_extra_data_entry_names_entry_and_format():
+    """An entry without '|' must fail at import with a message naming it and the format."""
+    import subprocess
+    import sys
+    here = Path(__file__).parent
+    env = dict(os.environ, OPENPLOT_EXTRA_DATA="Data/no_separator_here")
+    proc = subprocess.run([sys.executable, "-c", "import prepare_data"],
+                          cwd=str(here), env=env, capture_output=True, text=True, timeout=120)
+    assert proc.returncode != 0
+    msg = proc.stderr
+    assert "Data/no_separator_here" in msg
+    assert "<dir>|<YYYY-MM-DD>" in msg

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, forwardRef, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  Banknote, ChevronDown, ChevronUp, Coins, Filter, Layers, ListChecks, LocateFixed,
+  Banknote, Box, ChevronDown, ChevronUp, Coins, Filter, Layers, ListChecks, LocateFixed,
   LogOut, MapPin, Minus, Plus, Search, TrendingUp,
 } from 'lucide-react';
 import { BRAND, useLang, usePageMeta } from '../i18n.jsx';
@@ -15,6 +15,14 @@ import { PLACE_LABELS } from '../data.js';
 import { DECISION_LEGEND, EMPTY_FILTER, LISTING_LEGEND, UNSCORED_COLOR, applyFilter, findPoint, loadListings, summarize } from '../lib/mapData';
 
 const DECISION_LABEL_KEY = { accept: 'decisionAccept', defer: 'decisionDefer', reject: 'decisionReject' };
+// Loaded on demand so the 2D page does not download MapLibre.
+const MapCanvas3D = lazy(() => import('../components/MapCanvas3D.jsx').catch(() => ({ default: Load3dFailed })));
+
+// Stands in when the 3D code cannot be downloaded: back to 2D with the message, instead of a blank page.
+const Load3dFailed = forwardRef(function Load3dFailed({ onUnsupported }, _ref) {
+  useEffect(() => { onUnsupported(); }, [onUnsupported]);
+  return null;
+});
 const COLOR_BY_OPTIONS = [['type', 'colorByType'], ['decision', 'colorByDecision']];
 
 function StatCard({ icon: Icon, bigIcon: BigIcon, title, value, unit, tint, iconBg, iconColor, minW }) {
@@ -56,8 +64,10 @@ const ROUND_PLAIN = 'flex h-10 w-10 items-center justify-center rounded-full bg-
 export default function MapPage() {
   const { t } = useLang();
   const { setAlert } = useAlerts();
-  const [params] = useSearchParams();
+  const [params, setSearchParams] = useSearchParams();
   const canvas = useRef(null);
+  // Where the map was last looking, shared by the 2D and 3D views.
+  const viewRef = useRef(null);
   const seenNotice = useRef(false);
 
   // Keyed on the param strings so a re-render with the same link keeps one object; a non-numeric link is ignored.
@@ -82,6 +92,9 @@ export default function MapPage() {
   const [loadError, setLoadError] = useState(false);
   const [filter, setFilter] = useState(EMPTY_FILTER);
   const [target, setTarget] = useState(null);
+  const [view3d, setView3d] = useState(() => params.get('view') === '3d');
+  const [unsupported3d, setUnsupported3d] = useState(false);
+  const [prediction, setPrediction] = useState(null);
   // The price panel docks beside the map on desktop and opens as a bottom sheet below lg.
   const [panelOpen, setPanelOpen] = useState(
     () => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(min-width:1024px)').matches,
@@ -117,8 +130,36 @@ export default function MapPage() {
   const points = useMemo(() => applyFilter(listings ?? [], filter), [listings, filter]);
   const summary = useMemo(() => summarize(points), [points]);
 
-  const onPick = (lat, lng) => {
-    setTarget({ lat, lng, source: 'map' });
+  // The 3D view lives in ?view=3d; other query params are kept.
+  const setView = (on) => {
+    setView3d(on);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (on) next.set('view', '3d');
+      else next.delete('view');
+      return next;
+    }, { replace: true });
+  };
+  const toggle3d = () => {
+    setUnsupported3d(false);
+    setView(!view3d);
+  };
+  const onUnsupported3d = () => {
+    setView(false);
+    setUnsupported3d(true);
+  };
+  // The 3D view has no measuring or city plan, so turning either on returns to 2D.
+  const setMeasuringView = (on) => {
+    setMeasuring(on);
+    if (on && view3d) setView(false);
+  };
+  const setCityPlanView = (on) => {
+    setCityPlan(on);
+    if (on && view3d) setView(false);
+  };
+
+  const onPick = (lat, lng, live = false) => {
+    setTarget({ lat, lng, source: 'map', live });
     setPanelOpen(true);
   };
   const onSelectPoint = (p) => {
@@ -154,11 +195,10 @@ export default function MapPage() {
       <Header tone="map" />
       <div className="h-[var(--nav-h)] shrink-0" aria-hidden="true" />
       <main className="relative flex min-h-0 flex-1 overflow-hidden overscroll-none">
-        {panelOpen && (
-          <aside aria-label={t('priceEstimate')} className="flex min-h-0 flex-col bg-white max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-[1500] max-lg:max-h-[62dvh] max-lg:rounded-t-xl max-lg:shadow-lg lg:relative lg:w-[440px] xl:w-[500px] lg:shrink-0 lg:border-r lg:border-line">
-            <PricePanel target={target} onClearTarget={() => setTarget(null)} onClose={() => setPanelOpen(false)} />
-          </aside>
-        )}
+        {/* Kept mounted when closed, so the form and the estimate on the 3D map survive. */}
+        <aside aria-label={t('priceEstimate')} className={`${panelOpen ? 'flex' : 'hidden'} min-h-0 flex-col bg-white max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-[1500] max-lg:max-h-[62dvh] max-lg:rounded-t-xl max-lg:shadow-lg lg:relative lg:w-[440px] xl:w-[500px] lg:shrink-0 lg:border-r lg:border-line`}>
+          <PricePanel target={target} onClearTarget={() => setTarget(null)} onClose={() => setPanelOpen(false)} onPrediction={setPrediction} />
+        </aside>
         <div className="relative h-full min-w-0 flex-1">
           <SeoBlock
             title={BRAND}
@@ -171,7 +211,16 @@ export default function MapPage() {
             )}
           />
           <div className="relative h-full w-full">
-            <MapCanvas ref={canvas} points={points} baseMap={baseMap} cityPlan={cityPlan} measuring={measuring} focus={linked} target={target} onPick={onPick} onSelectPoint={onSelectPoint} colorBy={colorBy} />
+            {view3d ? (
+              <Suspense fallback={null}>
+                <MapCanvas3D ref={canvas} viewRef={viewRef} points={points} baseMap={baseMap} focus={linked} target={target} prediction={prediction} onPick={onPick} onSelectPoint={onSelectPoint} onUnsupported={onUnsupported3d} colorBy={colorBy} />
+              </Suspense>
+            ) : (
+              <MapCanvas ref={canvas} viewRef={viewRef} points={points} baseMap={baseMap} cityPlan={cityPlan} measuring={measuring} focus={linked} target={target} onPick={onPick} onSelectPoint={onSelectPoint} colorBy={colorBy} />
+            )}
+            {view3d && (
+              <p role="note" className="pointer-events-none absolute left-2.5 top-[7.5rem] z-[1000] max-w-[min(60vw,22rem)] rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-ink-primary shadow-md">{t('map3dLegend')}</p>
+            )}
 
             <div className="pointer-events-none absolute inset-x-0 top-3 z-[1200] flex flex-col items-center gap-2 px-3 max-lg:top-2 sm:top-4 md:max-lg:top-3">
               <div className="pointer-events-auto flex w-full max-w-[min(96vw,640px)] items-center justify-center gap-2 md:max-lg:max-w-[min(calc(100vw-1.5rem),34rem)] md:max-lg:gap-1.5 lg:max-w-[min(calc(100vw-12rem),36rem)] lg:gap-1.5 xl:max-w-[min(96vw,640px)] xl:gap-2">
@@ -197,6 +246,9 @@ export default function MapPage() {
               {loadError && (
                 <p role="alert" className="pointer-events-auto rounded-lg border border-[#DC2626]/30 bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#DC2626] shadow-md">{t('dataLoadError')}</p>
               )}
+              {unsupported3d && (
+                <p role="alert" className="pointer-events-auto rounded-lg border border-[#DC2626]/30 bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#DC2626] shadow-md">{t('webglUnsupported')}</p>
+              )}
               {selecting && (
                 <div className="pointer-events-auto flex w-full max-w-[520px] items-center gap-2 rounded-xl border border-line bg-white/95 p-3 shadow-md">
                   <button type="button" onClick={() => setSelecting(false)} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-2 text-xs font-semibold text-ink-primary hover:bg-surface-2">
@@ -212,10 +264,11 @@ export default function MapPage() {
                 <div className="flex flex-col gap-2">
                   <RoundButton label={t('layer')} dot active={panel === 'layer'} onClick={() => setPanel(panel === 'layer' ? null : 'layer')}><Layers size={16} /></RoundButton>
                   <RoundButton label={t('filters')} active={panel === 'filters'} onClick={() => setPanel(panel === 'filters' ? null : 'filters')}><Filter size={16} /></RoundButton>
+                  <RoundButton label={t('view3d')} active={view3d} onClick={toggle3d}><Box size={16} /></RoundButton>
                   <RoundButton label={t('priceEstimate')} active={panelOpen} onClick={() => setPanelOpen((v) => !v)}><TrendingUp size={16} /></RoundButton>
                 </div>
                 {panel === 'layer' && (
-                  <LayerPanel baseMap={baseMap} setBaseMap={setBaseMap} measuring={measuring} setMeasuring={setMeasuring} cityPlan={cityPlan} setCityPlan={setCityPlan} onClose={() => setPanel(null)} />
+                  <LayerPanel baseMap={baseMap} setBaseMap={setBaseMap} measuring={measuring} setMeasuring={setMeasuringView} cityPlan={cityPlan} setCityPlan={setCityPlanView} onClose={() => setPanel(null)} />
                 )}
                 {panel === 'filters' && <FilterPanel value={filter} onClose={() => setPanel(null)} onApply={(next) => { setFilter(next); setPanel(null); }} />}
               </div>

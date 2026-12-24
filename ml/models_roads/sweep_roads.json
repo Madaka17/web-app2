@@ -1,0 +1,42 @@
+{
+  "runs": [
+    {
+      "k": null,
+      "val_mdape": 12.879965407803533,
+      "val_mdape_by_type": {
+        "คอนโด": 10.8346594494098,
+        "ทาวน์เฮ้าส์": 15.905554046823609,
+        "ที่ดิน": 29.175729181201316,
+        "บ้านเดี่ยว": 18.686133918922884
+      },
+      "weights": {
+        "CatBoost": 0.3,
+        "LightGBM": 0.45,
+        "XGBoost": 0.25
+      },
+      "fit_rows": 182686,
+      "fit_clean": null,
+      "dedupe": true,
+      "roads": "D:\\web-app2-main\\ml\\..\\Data\\osm\\roads_bkk.npz"
+    }
+  ],
+  "best": {
+    "k": null,
+    "val_mdape": 12.879965407803533,
+    "val_mdape_by_type": {
+      "คอนโด": 10.8346594494098,
+      "ทาวน์เฮ้าส์": 15.905554046823609,
+      "ที่ดิน": 29.175729181201316,
+      "บ้านเดี่ยว": 18.686133918922884
+    },
+    "weights": {
+      "CatBoost": 0.3,
+      "LightGBM": 0.45,
+      "XGBoost": 0.25
+    },
+    "fit_rows": 182686,
+    "fit_clean": null,
+    "dedupe": true,
+    "roads": "D:\\web-app2-main\\ml\\..\\Data\\osm\\roads_bkk.npz"
+  }
+}

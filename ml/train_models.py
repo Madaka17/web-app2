@@ -16,7 +16,9 @@ baht.
 
 from __future__ import annotations
 
+import inspect
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -31,11 +33,12 @@ from xgboost import XGBRegressor
 from sklearn.neighbors import BallTree
 
 from prepare_data import (
-    CATEGORICAL, FEATURES, FOLD_FRACTIONS, FOLD_SEED, TARGET, TEST_YEARS, UNKNOWN,
+    CATEGORICAL, FEATURES, FOLD_FRACTIONS, FOLD_SEED, STALE_FEATURE, TARGET, TEST_YEARS, UNKNOWN,
     add_features, build_reference, form_view,
     build_training_frame, clean, load_raw, log_ppsqm, split, to_price,
 )
 from estate import ESTATE_TYPES, estate_premium
+from fit_clean import HOW_OPTIONS, apply_denoise, fit_keep_mask
 from progress import Progress, model_callbacks
 
 STEPS = [
@@ -45,10 +48,13 @@ STEPS = [
     "refit serve: train LightGBM", "refit serve: train XGBoost", "write bundle",
 ]
 
-OUT = Path(__file__).parent / "models"
-OUT.mkdir(exist_ok=True)
+OUT = Path(os.environ.get("OPENPLOT_MODELS_DIR") or Path(__file__).parent / "models")
 
 SEED = 42
+
+# Chosen on validation 2026-12-02: per-type sample weighting power 0 (none) won.
+# Powers 0.3 and 0.5 were rejected per type, so the served models are unweighted.
+TYPE_WEIGHT_POWER: float = 0.0
 
 
 def as_categorical(df: pd.DataFrame, categories: dict | None = None) -> pd.DataFrame:
@@ -77,7 +83,28 @@ def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     }
 
 
-def build_models(iterations: int = 2000) -> dict:
+def _accepts(model, key: str) -> bool:
+    """A key is valid if it is a current parameter or an explicit constructor
+    argument. CatBoost only reports parameters that were set, so the signature
+    is checked too; LightGBM takes **kwargs, so its unknown keys stay rejected."""
+    return key in model.get_params() or key in inspect.signature(type(model).__init__).parameters
+
+
+def build_models(iterations: int = 2000, overrides: dict[str, dict] | None = None) -> dict:
+    """The three ensemble members. `overrides` maps a model name to constructor
+    kwargs that replace its defaults; models not named keep their defaults."""
+    models = _default_models(iterations)
+    for name, kw in (overrides or {}).items():
+        if name not in models:
+            raise ValueError(f"unknown model {name!r} in overrides (expected one of {', '.join(models)})")
+        for key in kw:
+            if not _accepts(models[name], key):
+                raise ValueError(f"{name}: unknown parameter {key!r}")
+        models[name].set_params(**kw)
+    return models
+
+
+def _default_models(iterations: int) -> dict:
     return {
         "CatBoost": CatBoostRegressor(
             iterations=iterations, learning_rate=0.04, depth=10, l2_leaf_reg=3.0,
@@ -98,8 +125,86 @@ def build_models(iterations: int = 2000) -> dict:
     }
 
 
+def type_weights(types: pd.Series, power: float) -> np.ndarray | None:
+    """Per-row sample weights that lift rare property types.
+
+    Each row gets (n_largest_type / n_its_type) ** power, normalised to mean 1,
+    so a type with 1/9 of the largest type's rows weighs 9**power times as much.
+    Returns None when power is 0, meaning no weighting."""
+    if power == 0:
+        return None
+    counts = types.map(types.value_counts()).to_numpy(dtype=float)
+    w = (types.value_counts().max() / counts) ** power
+    return w / w.mean()
+
+
+def recency_weights(snapshot: pd.Series, factor: float) -> np.ndarray | None:
+    """Per-row weights that lift the newest scrape snapshot.
+
+    Rows from the newest snapshot (ISO dates sort lexically) get `factor`, the
+    rest get 1, normalised to mean 1. Returns None when factor is 1 or only one
+    snapshot is present, meaning no weighting."""
+    if factor == 1:
+        return None
+    snaps = snapshot.to_numpy()
+    if len(set(snaps)) < 2:
+        return None
+    w = np.where(snaps == snaps.max(), factor, 1.0).astype(float)
+    return w / w.mean()
+
+
+def _grid_search(val_pred: dict[str, np.ndarray], y_val: np.ndarray, metric: str,
+                 min_weight: float) -> tuple[tuple, float, tuple, float]:
+    """Walk the 0.05 weight grid. Returns (constrained best, its score,
+    unconstrained best, its score). Ties keep the first in grid order."""
+    maximise = metric == "R2"
+    sign = 1.0 if maximise else -1.0
+    best, best_score = None, -np.inf
+    unconstrained, unconstrained_score = None, -np.inf
+    grid = np.arange(0, 1.01, 0.05)
+    for wc in grid:
+        for wl in grid:
+            wx = 1 - wc - wl
+            if wx < -1e-9:
+                continue
+            wx = max(wx, 0.0)
+            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
+            score = sign * metrics(y_val, blend)[metric]
+            if score > unconstrained_score:
+                unconstrained_score, unconstrained = score, (wc, wl, wx)
+            if min(wc, wl, wx) < min_weight - 1e-9:
+                continue
+            if score > best_score:
+                best_score = score
+                best = (float(round(wc, 2)), float(round(wl, 2)), float(round(wx, 2)))
+    return best, sign * best_score, unconstrained, sign * unconstrained_score
+
+
+def pick_weights(val_pred: dict[str, np.ndarray], y_val: np.ndarray, metric: str = "R2",
+                 min_weight: float = 0.10) -> tuple[dict[str, float], float]:
+    """Blend weights for CatBoost/LightGBM/XGBoost, chosen on validation only.
+
+    metric "R2" is maximised; "MdAPE" (same definition as metrics()) is minimised.
+    Every model keeps at least min_weight. Returns (weights, score of the pick)."""
+    best, best_score, _, _ = _grid_search(val_pred, y_val, metric, min_weight)
+    return {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}, best_score
+
+
+def sample_weights(frame: pd.DataFrame, recent: float | None = None) -> np.ndarray | None:
+    """Type weighting times recency weighting; None when neither is active.
+    `recent` overrides OPENPLOT_RECENT_WEIGHT when given."""
+    tw = type_weights(frame["collateral_type"], TYPE_WEIGHT_POWER)
+    if recent is None:
+        recent = float(os.environ.get("OPENPLOT_RECENT_WEIGHT", "1"))
+    rw = recency_weights(frame["snapshot"], recent)
+    if tw is None and rw is None:
+        return None
+    return (1.0 if tw is None else tw) * (1.0 if rw is None else rw)
+
+
 def fit_all(models: dict, X_raw: pd.DataFrame, X_cat: pd.DataFrame,
-            y: np.ndarray, progress: Progress | None = None, prefix: str = "") -> dict:
+            y: np.ndarray, progress: Progress | None = None, prefix: str = "",
+            sample_weight: np.ndarray | None = None) -> dict:
     timings = {}
     for name, model in models.items():
         if progress is not None:
@@ -109,13 +214,14 @@ def fit_all(models: dict, X_raw: pd.DataFrame, X_cat: pd.DataFrame,
         total = params.get("iterations") or params.get("n_estimators") or 1
         kw = model_callbacks(progress, name, total)
         if name == "CatBoost":
-            model.fit(X_raw, y, **kw)
+            model.fit(X_raw, y, sample_weight=sample_weight, **kw)
         elif name == "LightGBM":
-            model.fit(X_cat, y, categorical_feature=CATEGORICAL, **kw)
+            model.fit(X_cat, y, sample_weight=sample_weight,
+                      categorical_feature=CATEGORICAL, **kw)
         else:
             if kw:
                 model.set_params(**kw)
-            model.fit(X_cat, y)
+            model.fit(X_cat, y, sample_weight=sample_weight)
             if kw:
                 model.set_params(callbacks=None)
         timings[name] = time.time() - t
@@ -216,31 +322,204 @@ def app_views(rows: pd.DataFrame, ref: dict) -> dict[str, pd.DataFrame]:
 PRIMARY_VIEW = "click"
 
 
-def main() -> None:
-    sys.stdout.reconfigure(encoding="utf-8")
-    progress = Progress(STEPS)
+def fit_clean_k(environ=None) -> float | None:
+    """OPENPLOT_FIT_CLEAN_K: the fit-only cleaning threshold, or None (no cleaning).
+    Unset or empty means off; anything that is not a number > 0 is an error."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_FIT_CLEAN_K") or "").strip()
+    if not raw:
+        return None
+    try:
+        k = float(raw)
+    except ValueError:
+        k = float("nan")
+    if not k > 0:
+        raise ValueError(f"OPENPLOT_FIT_CLEAN_K must be a number > 0, got {raw!r}")
+    return k
 
-    progress.start("load + clean")
-    df, report = clean(load_raw())
+
+def fit_clean_dedupe(environ=None) -> bool:
+    """OPENPLOT_FIT_CLEAN_DEDUPE: True (default) also drops same-site reposts and
+    held-out copies; "0" keeps them (label-only). Unset or empty means True."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_FIT_CLEAN_DEDUPE") or "").strip()
+    if raw in ("", "1"):
+        return True
+    if raw == "0":
+        return False
+    raise ValueError(f"OPENPLOT_FIT_CLEAN_DEDUPE must be 0 or 1, got {raw!r}")
+
+
+def fit_denoise(environ=None) -> tuple[str, float] | None:
+    """OPENPLOT_FIT_DENOISE: "<how>:<tol>" (e.g. median:0.10) for fit-label denoising, or None.
+    Unset or empty means off; a bad how, a non-number tol or tol <= 0 is an error."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_FIT_DENOISE") or "").strip()
+    if not raw:
+        return None
+    how, _, tol_raw = raw.partition(":")
+    if how not in HOW_OPTIONS:
+        raise ValueError(f"OPENPLOT_FIT_DENOISE how must be one of {HOW_OPTIONS}, got {raw!r}")
+    try:
+        tol = float(tol_raw)
+    except ValueError:
+        tol = float("nan")
+    if not tol > 0:
+        raise ValueError(f"OPENPLOT_FIT_DENOISE tol must be a number > 0, got {raw!r}")
+    return how, tol
+
+
+def fit_stale_drop(environ=None) -> int | None:
+    """OPENPLOT_STALE_DROP: drop fit rows listed more than this many days before their scrape.
+    Unset or empty means off; anything that is not a whole number > 0 is an error."""
+    env = os.environ if environ is None else environ
+    raw = (env.get("OPENPLOT_STALE_DROP") or "").strip()
+    if not raw:
+        return None
+    try:
+        days = int(raw)
+    except ValueError:
+        days = 0
+    if days <= 0:
+        raise ValueError(f"OPENPLOT_STALE_DROP must be a whole number of days > 0, got {raw!r}")
+    return days
+
+
+def apply_stale_drop(train_all: pd.DataFrame, days: int) -> tuple[pd.DataFrame, dict]:
+    """Drop fit rows whose listing is older than `days` at scrape time. Rows with no age
+    (NaN) are kept; val, cal and test rows are never touched."""
+    stale = (train_all["fold"] == "fit") & (train_all["listing_age_d"] > days)
+    dropped = train_all[stale]
+    report = {
+        "days": days,
+        "dropped": int(len(dropped)),
+        "dropped_by_source": {str(s): int(n) for s, n in dropped["source"].value_counts().items()},
+        "fit_rows_left": int(((train_all["fold"] == "fit") & ~stale).sum()),
+    }
+    return train_all[~stale], report
+
+
+def apply_fit_clean(train_all: pd.DataFrame, test: pd.DataFrame,
+                    clean_k: float | None, clean_dedupe: bool = True) -> tuple[pd.DataFrame, dict | None]:
+    """Drop the flagged fit rows from train_all. None leaves train_all untouched."""
+    if clean_k is None:
+        return train_all, None
+    keep, report = fit_keep_mask(train_all, test, clean_k, dedupe=clean_dedupe)
+    return train_all[keep], report
+
+
+def build_frames(df: pd.DataFrame, with_test: bool = True,
+                 progress: Progress | None = None, clean_k: float | None = None,
+                 clean_dedupe: bool = True,
+                 denoise: tuple[str, float] | None = None,
+                 stale_days: int | None = None) -> dict:
+    """Split the cleaned listings and build the fit, validation and (optionally)
+    test frames. The shared path for main() and tune_experiment.
+
+    With with_test=False the test view is never built; the test rows are still
+    split out but nothing downstream sees them. `progress`, when given, reports
+    the two STEPS entries "build fit frame" and "build val/test views".
+    `denoise` = (how, price_tol) rewrites fit labels after fit-only cleaning; None leaves them.
+    `stale_days` drops fit rows listed more than that many days before their scrape."""
     train_all, test = split(df)
-    progress.done()
-
+    train_all, fit_clean_report = apply_fit_clean(train_all, test, clean_k, clean_dedupe)
+    denoise_report = None
+    if denoise is not None:
+        train_all, denoise_report = apply_denoise(train_all, denoise[0], denoise[1])
+    stale_report = None
+    if stale_days is not None:
+        train_all, stale_report = apply_stale_drop(train_all, stale_days)
     # Comparables for a fit row come from the years before it; for validation
     # and test they come from every year the model was allowed to see. That is
     # what serving does, so it is what the score has to be measured under.
-    progress.start("build fit frame")
+    if progress is not None:
+        progress.start("build fit frame")
     fit_rows = train_all[train_all.fold == "fit"]
-    fit_frame = build_training_frame(fit_rows)
+    fit_frame = build_training_frame(fit_rows, click_rows=True)
     fit_ref = build_reference(fit_rows)
+    if progress is not None:
+        progress.done()
+
+    if progress is not None:
+        progress.start("build val/test views")
+    out = {
+        "train_all": train_all,
+        "fit_frame": fit_frame,
+        "fit_ref": fit_ref,
+        "val_frame": app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW],
+        "fit_clean": fit_clean_report,
+        "denoise": denoise_report,
+        "stale": stale_report,
+    }
+    if with_test:
+        out["test"] = test
+        out["test_views"] = app_views(test, fit_ref)
+    if progress is not None:
+        progress.done()
+    return out
+
+
+def run_settings(environ=None) -> dict:
+    """Run-time settings for main(). OPENPLOT_PARAMS (JSON path) supplies defaults
+    for recent_weight, weight_metric and overrides; an explicitly set
+    OPENPLOT_RECENT_WEIGHT / OPENPLOT_WEIGHT_METRIC wins over the file."""
+    env = os.environ if environ is None else environ
+    params: dict = {}
+    if env.get("OPENPLOT_PARAMS"):
+        params = json.loads(Path(env["OPENPLOT_PARAMS"]).read_text(encoding="utf-8"))
+    raw_recent = env.get("OPENPLOT_RECENT_WEIGHT") or params.get("recent_weight", 1.0)
+    try:
+        recent = float(raw_recent)
+    except (TypeError, ValueError):
+        recent = float("nan")
+    if not recent > 0:
+        raise ValueError(f"recent weight must be a number > 0, got {raw_recent!r}")
+    metric = env.get("OPENPLOT_WEIGHT_METRIC") or params.get("weight_metric", "R2")
+    if metric not in ("R2", "MdAPE"):
+        raise ValueError(f'OPENPLOT_WEIGHT_METRIC must be "R2" or "MdAPE", got {metric!r}')
+    return {"recent_weight": recent, "weight_metric": metric,
+            "overrides": params.get("overrides") or {}}
+
+
+def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
+    OUT.mkdir(parents=True, exist_ok=True)
+    progress = Progress(STEPS)
+
+    settings = run_settings()
+    metric = settings["weight_metric"]
+    overrides = settings["overrides"]
+    # Validates the overrides before any data is loaded or fitted.
+    models = build_models(overrides=overrides)
+    if overrides or settings["recent_weight"] != 1.0 or metric != "R2":
+        print(f"tuned settings: recent_weight {settings['recent_weight']:g}, "
+              f"weight_metric {metric}, overrides for {', '.join(overrides) or 'none'}")
+
+    progress.start("load + clean")
+    df, report = clean(load_raw())
     progress.done()
 
-    progress.start("build val/test views")
-    val_frame = app_views(train_all[train_all.fold == "val"], fit_ref)[PRIMARY_VIEW]
-    test_views = app_views(test, fit_ref)
+    clean_k = fit_clean_k()
+    denoise = fit_denoise()
+    stale_days = fit_stale_drop()
+    frames = build_frames(df, progress=progress, clean_k=clean_k,
+                          clean_dedupe=fit_clean_dedupe(), denoise=denoise,
+                          stale_days=stale_days)
+    fit_clean_report = frames["fit_clean"]
+    if fit_clean_report is not None:
+        print(f"fit-only cleaning k={clean_k:g}: {fit_clean_report}")
+    denoise_report = frames["denoise"]
+    if denoise_report is not None:
+        print(f"fit-label denoising {denoise[0]}:{denoise[1]}: {denoise_report}")
+    stale_report = frames["stale"]
+    if stale_report is not None:
+        print(f"stale drop over {stale_days} days: {stale_report}")
+    train_all, test = frames["train_all"], frames["test"]
+    fit_frame, fit_ref, val_frame = frames["fit_frame"], frames["fit_ref"], frames["val_frame"]
+    test_views = frames["test_views"]
     test_frame = test_views[PRIMARY_VIEW]
-    progress.done()
 
-    print(f"fit {len(fit_frame):,} | val {len(val_frame):,} | test {len(test_frame):,}")
+    print(f"fit {len(fit_frame):,} (with map-click copies) | val {len(val_frame):,} | test {len(test_frame):,}")
     print(f"exact comparable present: fit {(fit_frame.comp_n > 0).mean():.1%}  "
           f"val {(val_frame.comp_n > 0).mean():.1%}  "
           f"test {(test_frame.comp_n > 0).mean():.1%}\n")
@@ -255,8 +534,8 @@ def main() -> None:
     X_val_cat = as_categorical(X_val_raw, categories)
     X_test_cat = as_categorical(X_test_raw, categories)
 
-    models = build_models()
-    timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress)
+    timings = fit_all(models, X_fit_raw, X_fit_cat, y_fit, progress=progress,
+                       sample_weight=sample_weights(fit_frame, recent=settings["recent_weight"]))
 
     # --- ensemble weights, chosen on validation only -----------------------
     progress.start("pick weights")
@@ -269,30 +548,14 @@ def main() -> None:
     # switched off is not a three-model ensemble, and the accuracy it buys is
     # within noise (printed below as the cost).
     MIN_WEIGHT = 0.10
-    best, best_r2 = None, -np.inf
-    unconstrained, unconstrained_r2 = None, -np.inf
-    grid = np.arange(0, 1.01, 0.05)
-    for wc in grid:
-        for wl in grid:
-            wx = 1 - wc - wl
-            if wx < -1e-9:
-                continue
-            wx = max(wx, 0.0)
-            blend = wc * val_pred["CatBoost"] + wl * val_pred["LightGBM"] + wx * val_pred["XGBoost"]
-            # R2 on baht is the accuracy target this project is held to.
-            r2 = metrics(y_val, blend)["R2"]
-            if r2 > unconstrained_r2:
-                unconstrained_r2, unconstrained = r2, (wc, wl, wx)
-            if min(wc, wl, wx) < MIN_WEIGHT - 1e-9:
-                continue
-            if r2 > best_r2:
-                best_r2, best = r2, (float(round(wc, 2)), float(round(wl, 2)), float(round(wx, 2)))
-    weights = {"CatBoost": best[0], "LightGBM": best[1], "XGBoost": best[2]}
-    print(f"\nensemble weights (from validation, min {MIN_WEIGHT:.0%} each): {weights}")
-    print(f"  val R2 constrained   {best_r2:.4f}")
-    print(f"  val R2 unconstrained {unconstrained_r2:.4f}  "
-          f"(weights {tuple(round(float(w), 2) for w in unconstrained)})")
-    print(f"  cost of keeping all three: {unconstrained_r2 - best_r2:+.4f}")
+    weights, best_score = pick_weights(val_pred, y_val, metric=metric, min_weight=MIN_WEIGHT)
+    _, _, unc, unc_score = _grid_search(val_pred, y_val, metric, MIN_WEIGHT)
+    print(f"\nensemble weights (from validation {metric}, min {MIN_WEIGHT:.0%} each): {weights}")
+    print(f"  val {metric} constrained   {best_score:.4f}")
+    print(f"  val {metric} unconstrained {unc_score:.4f}  "
+          f"(weights {tuple(round(float(w), 2) for w in unc)})")
+    cost = (unc_score - best_score) if metric == "R2" else (best_score - unc_score)
+    print(f"  cost of keeping all three: {cost:+.4f}")
     progress.done()
 
     # --- final scoring on the untouched test years -------------------------
@@ -301,6 +564,23 @@ def main() -> None:
     test_area = test_frame["area_sqm"].to_numpy(dtype=float)
     test_pred = predict_prices(models, X_test_raw, X_test_cat, test_area)
     ens_test = sum(weights[n] * p for n, p in test_pred.items())
+
+    # Keyed predictions for compare_runs. The key comes from the original test
+    # rows, not test_frame: form_view blanks bedrooms, which exact_key needs.
+    # add_features keeps the index and split resets it, so reindex lines up.
+    from fold_lock import exact_key  # lazy: fold_lock imports prepare_data
+    preds = pd.DataFrame({
+        "exact": exact_key(test).reindex(test_frame.index).to_numpy(),
+        "collateral_type": test_frame["collateral_type"].to_numpy(),
+        "actual": y_test,
+        "ensemble": ens_test,
+        **{n: p for n, p in test_pred.items()},
+        # Taken from the raw test rows, not test_frame: form_view overwrites both when
+        # STALE_FEATURE is on.
+        "source": test.loc[test_frame.index, "source"].to_numpy(),
+        "listing_age_d": test.loc[test_frame.index, "listing_age_d"].to_numpy(dtype=float),
+    })
+    preds.to_csv(OUT / "test_preds.csv.gz", index=False, compression="gzip")
 
     results = {n: {"test": metrics(y_test, p), "weight": weights[n],
                    "train_seconds": round(timings[n], 1)} for n, p in test_pred.items()}
@@ -335,15 +615,16 @@ def main() -> None:
     print("\nrefitting on fit + validation rows (cal and test held out)...", flush=True)
     progress.start("refit serve: build frame")
     served = serve_rows(train_all)
-    serve_frame = build_training_frame(served)
+    serve_frame = build_training_frame(served, click_rows=True)
     serve_ref = build_reference(served)
     y_all = log_ppsqm(serve_frame)
     X_all_raw = serve_frame[FEATURES]
     X_all_cat = as_categorical(X_all_raw, categories)
     progress.done()
-    serve_models = build_models()
+    serve_models = build_models(overrides=overrides)
     fit_all(serve_models, X_all_raw, X_all_cat, y_all, progress=progress,
-            prefix="refit serve: ")
+            prefix="refit serve: ",
+            sample_weight=sample_weights(serve_frame, recent=settings["recent_weight"]))
 
     progress.start("write bundle")
     importance = dict(zip(FEATURES, serve_models["CatBoost"].get_feature_importance()))
@@ -377,9 +658,11 @@ def main() -> None:
         "categories": categories,
         "reference": serve_ref,
         "log_target": "log_ppsqm",
+        "type_weight_power": TYPE_WEIGHT_POWER,
     }, OUT / "ensemble.joblib", compress=3)
 
-    (OUT / "metrics.json").write_text(json.dumps({
+    metrics_doc = {
+        "fit_clean": fit_clean_report,
         "protocol": {
             "fit_years": sorted(int(y) for y in fit_frame.year.unique()),
             "validation": f"{FOLD_FRACTIONS['val']:.0%} of {TEST_YEARS} rows, seed {FOLD_SEED}",
@@ -388,7 +671,7 @@ def main() -> None:
             "served_model_fit_years": sorted(int(y) for y in served.year.unique()),
             "calibration": f"{FOLD_FRACTIONS['cal']:.0%} of {TEST_YEARS} rows, seed {FOLD_SEED}, never trained on; sets the price range",
         },
-        "rows": {"fit": len(fit_frame), "validation": len(val_frame), "calibration": int((train_all.fold == "cal").sum()), "test": len(test_frame)},
+        "rows": {"fit": int((train_all.fold == "fit").sum()), "validation": len(val_frame), "calibration": int((train_all.fold == "cal").sum()), "test": len(test_frame)},
         "views": view_scores,
         "estate_views": estate_scores,
         "estate_premium": premium,
@@ -397,7 +680,15 @@ def main() -> None:
         "features": FEATURES,
         "feature_importance": importance,
         "results": results,
-    }, indent=2, ensure_ascii=False), encoding="utf-8")
+    }
+    if denoise_report is not None:
+        metrics_doc["denoise"] = denoise_report
+    if stale_days is not None:
+        metrics_doc["stale_drop"] = stale_report
+    if STALE_FEATURE:
+        metrics_doc["stale_feature"] = True
+    (OUT / "metrics.json").write_text(json.dumps(metrics_doc, indent=2, ensure_ascii=False),
+                                      encoding="utf-8")
 
     print(f"\nsaved {OUT/'ensemble.joblib'}")
     print(f"saved {OUT/'metrics.json'}")

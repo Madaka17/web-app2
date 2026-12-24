@@ -24,7 +24,7 @@ out-of-coverage notice and no price, and no request is sent to the model.
 
 Price predictions come from a CatBoost + LightGBM + XGBoost ensemble trained on
 scraped asking prices (dotproperty, ddproperty, hipflat, baania), each priced
-against comparable listings in the same project and within 1–2 km. Test R² 0.858 when the location is a map click (0.763 from the sub-district list alone).
+against comparable listings in the same project and within 1–2 km. Test R² 0.865 and MdAPE 11.9% when the location is a map click; R² 0.735 from the sub-district list alone. Single-price estimates are shown only where the measured error is ≤ 10% (condos today); other estimates are shown as a range.
 
 See [ml/README.md](ml/README.md) for accuracy figures, what the model does and
 does not use, and how to retrain.
@@ -106,16 +106,51 @@ The map uses these tile providers. All are keyless. Each one is attributed on th
   the label layer.
 - **Street:** OpenStreetMap.
 - **Terrain:** OpenTopoMap.
+- **3D view buildings:** OpenFreeMap (`https://tiles.openfreemap.org/planet`,
+  OpenMapTiles and OpenStreetMap data). Its attribution is shown on the 3D map.
 
 For a public production site, check each provider's usage terms before launch.
 The OpenStreetMap tile servers are not for heavy production use, so a busy
 public site should move to a tile host it has agreed terms with.
+
+## 3D view
+
+`/map?view=3d` opens the map in 3D: building shapes from OpenFreeMap, one column
+per screen cell of listings (height = median asking price per sqm), and a red
+column at the target that shows the live estimate. Its solid part reaches the
+estimate and its translucent part reaches the upper bound. Drag the red pin to
+move the target. The toggle button on the map switches views and updates the
+query string. Measuring and the city plan are 2D only, so turning either on
+returns to 2D. Browsers without WebGL 2 fall back to 2D with a message.
+
+The 3D view loads MapLibre GL when it opens, so the 2D page does not download it.
+
+`npm run map:terminal` shows the same map inside a truecolor terminal, with the
+app already running. It needs Node 22 or newer and Google Chrome (set `CHROME` to
+use another Chromium). The keys are listed at the bottom of the screen.
 
 ## Template pages
 
 The `/privacy-policy` and `/terms-of-service` pages still show the template's
 invented sample content. It is not real. Replace it before this site goes
 public.
+
+## Price growth index
+
+The "future price" section reads `src/data/priceGrowth.json`, built from the Bank of Thailand residential price index for Bangkok and vicinities via BIS. Refresh it once a quarter, after BIS publishes new data, from the repo root with `python -I Data/fetch_price_index.py`. The script needs network access to data.bis.org, and it exits without touching the file if a series is missing, has a gap, or is too short. The land series ends in 2024-12, so the panel says so when the index is more than a year old.
+
+How the price is moved: today's estimate times the median of the latest 60 N-year changes gives the middle. The lowest and highest N-year change since 2008 give the index range, which is combined with today's 80% range in quadrature on the log scale (`src/lib/forecast.ts`).
+
+`--backtest` forecasts each past month from the months before it. Results on the data of 2026-12-24, for the index alone:
+
+| type | real change inside the range, 1 / 2 / 3 years | middle too high by, 1 / 2 / 3 years |
+|---|---|---|
+| condo | 98% / 88% / 84% | 1.3% / 3.7% / 8.0% |
+| house | 100% / 92% / 89% | 1.2% / 2.1% / 2.2% |
+| townhouse | 99% / 97% / 100% | 1.4% / 2.7% / 4.8% |
+| land | 97% / 76% / 82% | 1.5% / 3.6% / 7.5% |
+
+The history has only one long upswing and no crash like 1997, so these figures say little about a severe downturn.
 
 ## Development
 

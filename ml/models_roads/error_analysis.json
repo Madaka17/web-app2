@@ -1,0 +1,741 @@
+{
+ "type": [
+  {
+   "collateral_type": "คอนโด",
+   "n": "22112",
+   "MdAPE": "11.15",
+   "bias": "-1.21"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "n": "3733",
+   "MdAPE": "17.14",
+   "bias": "-2.79"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "n": "1155",
+   "MdAPE": "32.7",
+   "bias": "3.89"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "n": "5678",
+   "MdAPE": "19.79",
+   "bias": "-3.87"
+  }
+ ],
+ "type x source": [
+  {
+   "collateral_type": "คอนโด",
+   "source": "baania",
+   "n": "5373",
+   "MdAPE": "14.97",
+   "bias": "-7.26"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "source": "ddproperty",
+   "n": "9390",
+   "MdAPE": "9.96",
+   "bias": "0.26"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "source": "dotproperty",
+   "n": "1651",
+   "MdAPE": "10.68",
+   "bias": "-0.83"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "source": "hipflat",
+   "n": "5698",
+   "MdAPE": "11.02",
+   "bias": "0.49"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "source": "baania",
+   "n": "2046",
+   "MdAPE": "18.11",
+   "bias": "-2.45"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "source": "ddproperty",
+   "n": "1010",
+   "MdAPE": "15.4",
+   "bias": "-2.73"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "source": "dotproperty",
+   "n": "114",
+   "MdAPE": "21.5",
+   "bias": "-0.84"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "source": "hipflat",
+   "n": "563",
+   "MdAPE": "16.57",
+   "bias": "-5.33"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "source": "baania",
+   "n": "664",
+   "MdAPE": "33.16",
+   "bias": "6.98"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "source": "ddproperty",
+   "n": "39",
+   "MdAPE": "17.26",
+   "bias": "-6.03"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "source": "dotproperty",
+   "n": "452",
+   "MdAPE": "32.89",
+   "bias": "1.26"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "source": "baania",
+   "n": "2529",
+   "MdAPE": "23.52",
+   "bias": "-7.78"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "source": "ddproperty",
+   "n": "1796",
+   "MdAPE": "16.63",
+   "bias": "-0.68"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "source": "dotproperty",
+   "n": "170",
+   "MdAPE": "22.87",
+   "bias": "-9.89"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "source": "hipflat",
+   "n": "1183",
+   "MdAPE": "17.01",
+   "bias": "-1.36"
+  }
+ ],
+ "type x snapped to project (proj_n>0)": [
+  {
+   "collateral_type": "คอนโด",
+   "proj_n": "False",
+   "n": "2129",
+   "MdAPE": "21.55",
+   "bias": "-9.66"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "proj_n": "True",
+   "n": "19983",
+   "MdAPE": "10.59",
+   "bias": "-0.69"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "proj_n": "False",
+   "n": "1850",
+   "MdAPE": "19.84",
+   "bias": "-4.44"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "proj_n": "True",
+   "n": "1883",
+   "MdAPE": "14.83",
+   "bias": "-2.0"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "proj_n": "False",
+   "n": "1076",
+   "MdAPE": "33.05",
+   "bias": "3.85"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "proj_n": "True",
+   "n": "79",
+   "MdAPE": "21.7",
+   "bias": "5.02"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "proj_n": "False",
+   "n": "2040",
+   "MdAPE": "25.78",
+   "bias": "-7.7"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "proj_n": "True",
+   "n": "3638",
+   "MdAPE": "17.04",
+   "bias": "-2.57"
+  }
+ ],
+ "type x listing names a project": [
+  {
+   "collateral_type": "คอนโด",
+   "proj_known": "False",
+   "n": "1738",
+   "MdAPE": "17.29",
+   "bias": "-6.73"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "proj_known": "True",
+   "n": "20374",
+   "MdAPE": "10.85",
+   "bias": "-0.94"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "proj_known": "False",
+   "n": "1421",
+   "MdAPE": "19.74",
+   "bias": "-1.11"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "proj_known": "True",
+   "n": "2312",
+   "MdAPE": "15.71",
+   "bias": "-3.67"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "proj_known": "False",
+   "n": "1076",
+   "MdAPE": "33.16",
+   "bias": "4.44"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "proj_known": "True",
+   "n": "79",
+   "MdAPE": "21.7",
+   "bias": "-2.4"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "proj_known": "False",
+   "n": "1685",
+   "MdAPE": "27.97",
+   "bias": "-5.03"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "proj_known": "True",
+   "n": "3993",
+   "MdAPE": "17.54",
+   "bias": "-3.58"
+  }
+ ],
+ "type x price quintile (0=cheapest)": [
+  {
+   "collateral_type": "คอนโด",
+   "price_dec": "0",
+   "n": "4464",
+   "MdAPE": "11.77",
+   "bias": "4.73"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "price_dec": "1",
+   "n": "4381",
+   "MdAPE": "10.62",
+   "bias": "-0.43"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "price_dec": "2",
+   "n": "4428",
+   "MdAPE": "10.04",
+   "bias": "0.03"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "price_dec": "3",
+   "n": "4452",
+   "MdAPE": "11.22",
+   "bias": "-4.09"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "price_dec": "4",
+   "n": "4387",
+   "MdAPE": "12.43",
+   "bias": "-6.41"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "price_dec": "0",
+   "n": "782",
+   "MdAPE": "24.09",
+   "bias": "23.38"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "price_dec": "1",
+   "n": "729",
+   "MdAPE": "11.55",
+   "bias": "0.83"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "price_dec": "2",
+   "n": "731",
+   "MdAPE": "14.92",
+   "bias": "-9.22"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "price_dec": "3",
+   "n": "749",
+   "MdAPE": "16.37",
+   "bias": "-11.45"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "price_dec": "4",
+   "n": "742",
+   "MdAPE": "21.19",
+   "bias": "-17.2"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "price_dec": "0",
+   "n": "234",
+   "MdAPE": "43.19",
+   "bias": "36.75"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "price_dec": "1",
+   "n": "231",
+   "MdAPE": "26.76",
+   "bias": "10.3"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "price_dec": "2",
+   "n": "229",
+   "MdAPE": "25.96",
+   "bias": "5.03"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "price_dec": "3",
+   "n": "231",
+   "MdAPE": "31.16",
+   "bias": "-6.1"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "price_dec": "4",
+   "n": "230",
+   "MdAPE": "35.16",
+   "bias": "-26.94"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "price_dec": "0",
+   "n": "1146",
+   "MdAPE": "22.8",
+   "bias": "19.38"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "price_dec": "1",
+   "n": "1166",
+   "MdAPE": "15.22",
+   "bias": "-1.22"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "price_dec": "2",
+   "n": "1109",
+   "MdAPE": "18.81",
+   "bias": "-10.02"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "price_dec": "3",
+   "n": "1124",
+   "MdAPE": "22.31",
+   "bias": "-13.99"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "price_dec": "4",
+   "n": "1133",
+   "MdAPE": "21.8",
+   "bias": "-14.12"
+  }
+ ],
+ "type x area quintile": [
+  {
+   "collateral_type": "คอนโด",
+   "area_q": "0",
+   "n": "4427",
+   "MdAPE": "10.73",
+   "bias": "0.04"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "area_q": "1",
+   "n": "4513",
+   "MdAPE": "10.59",
+   "bias": "-0.07"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "area_q": "2",
+   "n": "4353",
+   "MdAPE": "11.1",
+   "bias": "-0.46"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "area_q": "3",
+   "n": "4463",
+   "MdAPE": "11.15",
+   "bias": "-3.27"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "area_q": "4",
+   "n": "4356",
+   "MdAPE": "12.44",
+   "bias": "-2.9"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "area_q": "0",
+   "n": "923",
+   "MdAPE": "17.78",
+   "bias": "-3.62"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "area_q": "1",
+   "n": "579",
+   "MdAPE": "18.39",
+   "bias": "-0.65"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "area_q": "2",
+   "n": "738",
+   "MdAPE": "16.69",
+   "bias": "-2.21"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "area_q": "3",
+   "n": "796",
+   "MdAPE": "15.58",
+   "bias": "-2.31"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "area_q": "4",
+   "n": "697",
+   "MdAPE": "17.59",
+   "bias": "-5.87"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "area_q": "0",
+   "n": "286",
+   "MdAPE": "31.2",
+   "bias": "2.45"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "area_q": "1",
+   "n": "180",
+   "MdAPE": "30.26",
+   "bias": "-4.5"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "area_q": "2",
+   "n": "228",
+   "MdAPE": "26.98",
+   "bias": "5.13"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "area_q": "3",
+   "n": "283",
+   "MdAPE": "38.18",
+   "bias": "11.22"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "area_q": "4",
+   "n": "178",
+   "MdAPE": "37.87",
+   "bias": "0.27"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "area_q": "0",
+   "n": "1351",
+   "MdAPE": "21.3",
+   "bias": "-2.25"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "area_q": "1",
+   "n": "923",
+   "MdAPE": "14.92",
+   "bias": "-2.68"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "area_q": "2",
+   "n": "1259",
+   "MdAPE": "21.2",
+   "bias": "-4.91"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "area_q": "3",
+   "n": "1009",
+   "MdAPE": "21.63",
+   "bias": "-9.16"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "area_q": "4",
+   "n": "1136",
+   "MdAPE": "19.96",
+   "bias": "-1.97"
+  }
+ ],
+ "type x distance to 5th-ish nearest comparable": [
+  {
+   "collateral_type": "คอนโด",
+   "knn_b": "<200m",
+   "n": "20520",
+   "MdAPE": "10.85",
+   "bias": "-1.16"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "knn_b": "200-500",
+   "n": "898",
+   "MdAPE": "15.96",
+   "bias": "-3.49"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "knn_b": "500-1k",
+   "n": "397",
+   "MdAPE": "17.36",
+   "bias": "0.53"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "knn_b": "1-3k",
+   "n": "244",
+   "MdAPE": "19.21",
+   "bias": "-1.54"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "knn_b": ">3k",
+   "n": "53",
+   "MdAPE": "14.47",
+   "bias": "-1.73"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "knn_b": "<200m",
+   "n": "917",
+   "MdAPE": "15.61",
+   "bias": "-2.81"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "knn_b": "200-500",
+   "n": "1090",
+   "MdAPE": "16.37",
+   "bias": "-2.02"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "knn_b": "500-1k",
+   "n": "1142",
+   "MdAPE": "17.73",
+   "bias": "-3.16"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "knn_b": "1-3k",
+   "n": "522",
+   "MdAPE": "18.94",
+   "bias": "-5.73"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "knn_b": ">3k",
+   "n": "62",
+   "MdAPE": "23.5",
+   "bias": "0.22"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "knn_b": "<200m",
+   "n": "308",
+   "MdAPE": "31.74",
+   "bias": "6.98"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "knn_b": "200-500",
+   "n": "49",
+   "MdAPE": "40.06",
+   "bias": "11.8"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "knn_b": "500-1k",
+   "n": "237",
+   "MdAPE": "33.87",
+   "bias": "-7.99"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "knn_b": "1-3k",
+   "n": "491",
+   "MdAPE": "29.79",
+   "bias": "5.43"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "knn_b": ">3k",
+   "n": "70",
+   "MdAPE": "41.84",
+   "bias": "12.81"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "knn_b": "<200m",
+   "n": "2488",
+   "MdAPE": "18.6",
+   "bias": "-3.67"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "knn_b": "200-500",
+   "n": "1334",
+   "MdAPE": "18.59",
+   "bias": "-3.75"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "knn_b": "500-1k",
+   "n": "1342",
+   "MdAPE": "21.99",
+   "bias": "-3.93"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "knn_b": "1-3k",
+   "n": "466",
+   "MdAPE": "25.41",
+   "bias": "-5.47"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "knn_b": ">3k",
+   "n": "48",
+   "MdAPE": "32.29",
+   "bias": "-1.25"
+  }
+ ],
+ "type x listing states bedrooms": [
+  {
+   "collateral_type": "คอนโด",
+   "has_bed": "False",
+   "n": "445",
+   "MdAPE": "9.12",
+   "bias": "-0.81"
+  },
+  {
+   "collateral_type": "คอนโด",
+   "has_bed": "True",
+   "n": "21667",
+   "MdAPE": "11.19",
+   "bias": "-1.22"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "has_bed": "False",
+   "n": "4",
+   "MdAPE": "6.15",
+   "bias": "-6.15"
+  },
+  {
+   "collateral_type": "ทาวน์เฮ้าส์",
+   "has_bed": "True",
+   "n": "3729",
+   "MdAPE": "17.15",
+   "bias": "-2.78"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "has_bed": "False",
+   "n": "1116",
+   "MdAPE": "33.08",
+   "bias": "4.44"
+  },
+  {
+   "collateral_type": "ที่ดิน",
+   "has_bed": "True",
+   "n": "39",
+   "MdAPE": "17.26",
+   "bias": "-6.03"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "has_bed": "False",
+   "n": "3",
+   "MdAPE": "5.41",
+   "bias": "-5.41"
+  },
+  {
+   "collateral_type": "บ้านเดี่ยว",
+   "has_bed": "True",
+   "n": "5675",
+   "MdAPE": "19.8",
+   "bias": "-3.87"
+  }
+ ],
+ "floor": {
+  "same_unit_rows": 91281,
+  "same_unit_mdape": 8.77,
+  "project_only_rows": 109564,
+  "project_only_mdape": 10.16
+ }
+}

@@ -1,0 +1,129 @@
+{
+  "runs": [
+    {
+      "how": "median",
+      "price_tol": 0.05,
+      "val_mdape": 12.949438355508516,
+      "val_mdape_by_type": {
+        "คอนโด": 10.98812887598227,
+        "ทาวน์เฮ้าส์": 15.843847347291478,
+        "ที่ดิน": 29.698204322500796,
+        "บ้านเดี่ยว": 19.065199117374124
+      },
+      "weights": {
+        "CatBoost": 0.3,
+        "LightGBM": 0.2,
+        "XGBoost": 0.5
+      },
+      "fit_rows": 182686,
+      "denoise": {
+        "how": "median",
+        "price_tol": 0.05,
+        "fit_rows": 182686,
+        "clustered_rows": 62832,
+        "clusters": 25597,
+        "median_abs_change_pct": 1.0025062656641603
+      }
+    },
+    {
+      "how": "median",
+      "price_tol": 0.1,
+      "val_mdape": 12.96658635642741,
+      "val_mdape_by_type": {
+        "คอนโด": 10.935282029577333,
+        "ทาวน์เฮ้าส์": 15.875780571522778,
+        "ที่ดิน": 30.157984054994834,
+        "บ้านเดี่ยว": 18.90681633088552
+      },
+      "weights": {
+        "CatBoost": 0.4,
+        "LightGBM": 0.4,
+        "XGBoost": 0.2
+      },
+      "fit_rows": 182686,
+      "denoise": {
+        "how": "median",
+        "price_tol": 0.1,
+        "fit_rows": 182686,
+        "clustered_rows": 78615,
+        "clusters": 30236,
+        "median_abs_change_pct": 1.5527950310559007
+      }
+    },
+    {
+      "how": "median",
+      "price_tol": 0.2,
+      "val_mdape": 13.01254862472879,
+      "val_mdape_by_type": {
+        "คอนโด": 10.986467506453993,
+        "ทาวน์เฮ้าส์": 16.65637688861241,
+        "ที่ดิน": 29.74918510237648,
+        "บ้านเดี่ยว": 18.983686806225766
+      },
+      "weights": {
+        "CatBoost": 0.7,
+        "LightGBM": 0.2,
+        "XGBoost": 0.1
+      },
+      "fit_rows": 182686,
+      "denoise": {
+        "how": "median",
+        "price_tol": 0.2,
+        "fit_rows": 182686,
+        "clustered_rows": 91009,
+        "clusters": 32920,
+        "median_abs_change_pct": 2.1739130434782608
+      }
+    },
+    {
+      "how": "latest",
+      "price_tol": 0.1,
+      "val_mdape": 12.975931323273294,
+      "val_mdape_by_type": {
+        "คอนโด": 10.936731999663186,
+        "ทาวน์เฮ้าส์": 16.131671901007724,
+        "ที่ดิน": 30.56136549625574,
+        "บ้านเดี่ยว": 18.938150447028793
+      },
+      "weights": {
+        "CatBoost": 0.2,
+        "LightGBM": 0.45,
+        "XGBoost": 0.35
+      },
+      "fit_rows": 182686,
+      "denoise": {
+        "how": "latest",
+        "price_tol": 0.1,
+        "fit_rows": 182686,
+        "clustered_rows": 78615,
+        "clusters": 30236,
+        "median_abs_change_pct": 0.8941176470588236
+      }
+    }
+  ],
+  "best": {
+    "how": "median",
+    "price_tol": 0.05,
+    "val_mdape": 12.949438355508516,
+    "val_mdape_by_type": {
+      "คอนโด": 10.98812887598227,
+      "ทาวน์เฮ้าส์": 15.843847347291478,
+      "ที่ดิน": 29.698204322500796,
+      "บ้านเดี่ยว": 19.065199117374124
+    },
+    "weights": {
+      "CatBoost": 0.3,
+      "LightGBM": 0.2,
+      "XGBoost": 0.5
+    },
+    "fit_rows": 182686,
+    "denoise": {
+      "how": "median",
+      "price_tol": 0.05,
+      "fit_rows": 182686,
+      "clustered_rows": 62832,
+      "clusters": 25597,
+      "median_abs_change_pct": 1.0025062656641603
+    }
+  }
+}

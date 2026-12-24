@@ -1,14 +1,17 @@
 import { useEffect, useId, useState } from 'react';
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, CheckCircle2, HelpCircle, Home, Info, Layers, MapPin, Minus, Percent, Scale, Target, TrendingUp, X, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, HelpCircle, Home, Info, MapPin, Minus, Percent, Scale, Target, TrendingUp, X, XCircle } from 'lucide-react';
 import { useLang } from '../i18n.jsx';
 import { LOCATIONS, findLocationPath } from '../lib/locations';
 import { AREA_MAX, AREA_MIN, DEFAULT_FORM, askingGap, gapApplies, isInCoverage, listingPropertyType, targetPatch, toPayload } from '../lib/priceForm';
-import { formatBaht, isLandCollateral } from '../lib/prediction';
+import { formatBaht, isLandCollateral, signedPct } from '../lib/prediction';
 import { getHealth } from '../lib/api';
 import { usePrediction } from '../lib/usePrediction.js';
-import { useExplanation } from '../lib/useExplanation.js';
-import { barWidth, groupLabelKey, signedPct } from '../lib/explanation';
-import { YEAR_MAX, YEAR_MIN } from '../lib/defaults';
+import { forecastPrice, indexIsStale } from '../lib/forecast';
+import { DEFAULT_YEAR, YEAR_MAX, YEAR_MIN } from '../lib/defaults';
+import growth from '../data/priceGrowth.json';
+
+// Served model does not use land_sqwa, floors or corner yet (text_v3 rejected 2026-12-02).
+const SHOW_PLOT_FACTS = false;
 
 const PROPERTY_TYPES = [
   ['condo', 'condo'],
@@ -21,7 +24,6 @@ const PROPERTY_TYPES = [
 function isUsableResult(r) {
   return Boolean(r)
     && Number.isFinite(r.predictedPrice)
-    && Array.isArray(r.contributions)
     && r.comparables != null
     && r.meta != null
     && Number.isFinite(r.meta.within_20pct)
@@ -125,43 +127,55 @@ const DECISION_COMPONENTS = [
   ['district', 'decisionDistrict'],
 ];
 
+const DECISION_HINT_V2 = {
+  accept: 'decisionAcceptHintV2',
+  defer: 'decisionDeferHintV2',
+  reject: 'decisionRejectHintV2',
+};
+
 // Three-way reliability verdict on the estimate. Renders nothing without a decision.
-function DecisionBadge({ decision }) {
+// With p_within10 (v2) the score is P(error <= 10%) and the WQS components are hidden.
+export function DecisionBadge({ decision }) {
   const { t } = useLang();
   const style = decision ? DECISION_STYLE[decision.label] : null;
   if (!style) return null;
   const { Icon } = style;
   const label = t(style.label);
-  const score = decision.score.toFixed(2);
+  const v2 = typeof decision.p_within10 === 'number';
+  const scoreLabel = t(v2 ? 'decisionP10' : 'decisionScore');
+  const score = v2 ? `${Math.round(decision.score * 100)}%` : decision.score.toFixed(2);
+  const hint = t(v2 ? DECISION_HINT_V2[decision.label] : style.hint);
   return (
-    <div role="status" aria-label={`${label} ${t('decisionScore')} ${score}`} className="mt-2 space-y-1.5">
+    <div role="status" aria-label={`${label} ${scoreLabel} ${score}`} className="mt-2 space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${style.tint}`}>
           <Icon size={14} aria-hidden="true" />
           {label}
         </span>
-        <span className="text-xs tabular-nums text-ink-secondary">{`${t('decisionScore')} ${score}`}</span>
+        <span className="text-xs tabular-nums text-ink-secondary">{`${scoreLabel} ${score}`}</span>
       </div>
-      <p className="text-[11px] text-ink-secondary">{t(style.hint)}</p>
-      <details className="text-xs">
-        <summary className="cursor-pointer text-ink-secondary">{t('decisionScore')}</summary>
-        <ul className="mt-2 space-y-1.5">
-          {DECISION_COMPONENTS.map(([key, labelKey]) => {
-            const v = decision.components[key];
-            return (
-              <li key={key}>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-ink-secondary">{t(labelKey)}</span>
-                  <span className="tabular-nums text-ink-primary">{`${Math.round(v * 100)}%`}</span>
-                </div>
-                <div aria-hidden="true" className="mt-1 h-1 w-full overflow-hidden rounded-full bg-surface-soft">
-                  <div className="h-full rounded-full bg-[#DC2626]/25" style={{ width: `${v * 100}%` }} />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      </details>
+      <p className="text-[11px] text-ink-secondary">{hint}</p>
+      {!v2 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-ink-secondary">{t('decisionScore')}</summary>
+          <ul className="mt-2 space-y-1.5">
+            {DECISION_COMPONENTS.map(([key, labelKey]) => {
+              const v = decision.components[key];
+              return (
+                <li key={key}>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-ink-secondary">{t(labelKey)}</span>
+                    <span className="tabular-nums text-ink-primary">{`${Math.round(v * 100)}%`}</span>
+                  </div>
+                  <div aria-hidden="true" className="mt-1 h-1 w-full overflow-hidden rounded-full bg-surface-soft">
+                    <div className="h-full rounded-full bg-[#DC2626]/25" style={{ width: `${v * 100}%` }} />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
@@ -235,68 +249,70 @@ function SelectField({ label, value, onChange, children }) {
   );
 }
 
-// Why this price: the base, each factor's share, and the unexplained rest. Hidden on error or when there is nothing to show.
-function ExplanationSection({ data, loading, fmtBaht }) {
+const FORECAST_YEARS = [1, 2, 3];
+const FORECAST_SOURCE = growth.source;
+
+// Today's estimate moved by the past growth of the price index, for 1, 2 or 3 years ahead.
+export function ForecastSection({ estimate, propertyType }) {
   const { t } = useLang();
-  if (loading) {
-    return (
-      <Section title={t('explainTitle')} icon={BarChart3}>
-        <div aria-hidden="true" className="animate-pulse rounded-xl bg-surface-soft h-24" />
-      </Section>
-    );
-  }
-  if (!data) return null;
-  const maxAbs = Math.max(0, ...data.groups.map((g) => Math.abs(g.pct)));
+  const fmtBaht = (value) => formatBaht(value, { million: t('mthb'), baht: t('thb') });
+  const [years, setYears] = useState(1);
+  const f = forecastPrice(estimate, propertyType, years);
+  if (!f) return null;
   return (
-    <Section title={t('explainTitle')} icon={BarChart3}>
-      <div className="space-y-3 rounded-2xl border border-line p-3 text-xs">
-        <p className="flex items-baseline justify-between gap-2">
-          <span className="min-w-0 text-ink-secondary">{t('explainBase')}</span>
-          <span className="shrink-0 font-display font-bold tabular-nums text-ink-primary">{fmtBaht(data.base_price)}</span>
-        </p>
-        <ul className="space-y-2.5">
-          {data.groups.map((g) => {
-            const labelKey = groupLabelKey(g.key);
-            const positive = g.pct >= 0;
+    <Section title={t('forecastTitle')} icon={TrendingUp}>
+      <div className="space-y-3 rounded-2xl border border-line bg-white p-4 shadow-sm">
+        <div role="group" aria-label={t('forecastGroup')} className="grid grid-cols-3 gap-1.5">
+          {FORECAST_YEARS.map((y) => {
+            const active = years === y;
             return (
-              <li key={g.key}>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="min-w-0 break-words text-ink-secondary">{labelKey ? t(labelKey) : g.key}</span>
-                  <span className="shrink-0 tabular-nums text-ink-primary">{signedPct(g.pct)}</span>
-                </div>
-                <div aria-hidden="true" className="relative mt-1 h-1.5 w-full rounded-full bg-surface-soft">
-                  <div className="absolute inset-y-0 left-1/2 w-px bg-line" />
-                  <div
-                    className={`absolute inset-y-0 rounded-full ${positive ? 'left-1/2 bg-[#DC2626]/60' : 'right-1/2 bg-ink-muted/50'}`}
-                    style={{ width: `${barWidth(g.pct, maxAbs)}%` }}
-                  />
-                </div>
-              </li>
+              <button
+                key={y}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setYears(y)}
+                className={`min-h-10 rounded-lg px-1 text-xs font-semibold transition-colors ${active ? 'bg-[#DC2626] text-white' : 'border border-line bg-white text-ink-secondary hover:bg-surface-soft'}`}
+              >
+                {t(`forecastY${y}`)}
+              </button>
             );
           })}
-        </ul>
-        <p className="flex items-baseline justify-between gap-2 text-ink-muted">
-          <span className="min-w-0">{t('explainOther')}</span>
-          <span className="shrink-0 tabular-nums">{signedPct(data.other_pct)}</span>
+        </div>
+        <div>
+          <p className="font-display text-2xl font-extrabold text-ink-primary tabular-nums">{`${fmtBaht(f.low)} – ${fmtBaht(f.high)}`}</p>
+          <p className="mt-1 text-xs text-ink-secondary">
+            {t('forecastMid')}: <span className="font-semibold tabular-nums text-ink-primary">{fmtBaht(f.mid)}</span>
+            <span className="ml-2 tabular-nums">{`${t('forecastChange')} ${signedPct(f.growthPct)}`}</span>
+          </p>
+        </div>
+        <p className="text-xs text-ink-secondary">
+          {t('forecastUpShare').replace('{n}', String(years)).replace('{pct}', String(f.upPct))}
         </p>
-        <details>
-          <summary className="cursor-pointer text-ink-secondary">{t('explainDetail')}</summary>
-          <ul className="mt-2 space-y-1">
-            {data.top_features.map((f) => (
-              <li key={f.key} className="flex items-baseline justify-between gap-2">
-                <span className="min-w-0 break-words text-ink-secondary">{f.label}</span>
-                <span className="shrink-0 tabular-nums text-ink-primary">{signedPct(f.pct)}</span>
-              </li>
-            ))}
-          </ul>
+        {indexIsStale(f.indexTo) && (
+          <p className="flex items-start gap-1.5 text-[11px] text-amber-700">
+            <Info size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <span>{t('forecastIndexEnds').replace('{month}', f.indexTo)}</span>
+          </p>
+        )}
+        <details className="text-xs">
+          <summary className="cursor-pointer text-ink-secondary">{t('forecastHow')}</summary>
+          <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-ink-secondary">
+            <li>{t('forecastStep1')}</li>
+            <li>{t('forecastStep2')}</li>
+            <li>{t('forecastStep3')}</li>
+            <li>{t('forecastStep4')}</li>
+          </ol>
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-muted">{t('forecastNote')}</p>
+          <a href={FORECAST_SOURCE} target="_blank" rel="noreferrer" className="mt-2 inline-block text-[11px] font-semibold text-[#DC2626] underline">
+            {t('forecastSource')}
+          </a>
         </details>
-        <p className="text-[11px] leading-relaxed text-ink-muted">{t('explainNote')}</p>
       </div>
     </Section>
   );
 }
 
-export default function PricePanel({ target, onClearTarget, onClose }) {
+export default function PricePanel({ target, onClearTarget, onClose, onPrediction }) {
   const { t } = useLang();
   // Baht amounts use the active language's unit labels.
   const fmtBaht = (value) => formatBaht(value, { million: t('mthb'), baht: t('thb') });
@@ -312,7 +328,7 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
 
   const inCoverage = !target || isInCoverage(target.lat, target.lng);
   const payload = inCoverage ? toPayload(form, target) : null;
-  const { result, resultPayload, running, error } = usePrediction(payload);
+  const { result, resultPayload, running, error } = usePrediction(payload, target?.live);
 
   const point = target?.point ?? null;
   const pointTitle = point ? (point.kind === 'listing' ? point.title : point.name) : null;
@@ -323,10 +339,24 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
   const usable = isUsableResult(result);
   const failed = Boolean(error) || (Boolean(result) && !usable);
   const showResult = inCoverage && !failed && Boolean(result);
+  // Range-first only when the model gave a verdict that is not "accept". Without a decision
+  // there is no accuracy claim to qualify, so the single-price layout is used.
+  const rangeFirst = showResult && Boolean(result.decision) && result.decision.label !== 'accept';
   // The stale result belongs to the current target only when its lat and lng match.
   const resultIsCurrent = Boolean(resultPayload) && resultPayload.lat === payload?.lat && resultPayload.lng === payload?.lng;
-  // The explanation is fetched only for the result on screen, after its prediction has settled.
-  const explained = useExplanation(showResult && resultIsCurrent ? resultPayload : null);
+  // Reported to the 3D map as primitives, so the effect runs only when the estimate changes. The parent passes a stable setter.
+  // Until the price for a moved pin arrives, the last estimate stays up, marked as updating.
+  const reportable = showResult;
+  const reportedArea = reportable ? resultPayload.area : null;
+  const reportedPrice = reportable ? result.predictedPrice : null;
+  const reportedLow = reportable ? result.lowerBound : null;
+  const reportedHigh = reportable ? result.upperBound : null;
+  const reportedLabel = reportable ? `${fmtBaht(result.predictedPrice)}${resultIsCurrent ? '' : ' …'}` : null;
+  useEffect(() => {
+    if (!onPrediction) return;
+    onPrediction(reportedPrice == null ? null : { area: reportedArea, predictedPrice: reportedPrice, lowerBound: reportedLow, upperBound: reportedHigh, label: reportedLabel });
+  }, [onPrediction, reportedArea, reportedPrice, reportedLow, reportedHigh, reportedLabel]);
+  useEffect(() => () => onPrediction?.(null), [onPrediction]);
   const predicted = showResult ? result.predictedPrice : 0;
   const isListing = target?.source === 'listing' && point?.kind === 'listing';
   const priced = isListing && point.group !== 'other';
@@ -361,7 +391,6 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
         : { label: t('compNearestSize'), ppsqm: c.nearest_size_ppsqm, n: null },
     ]
     : [];
-  const weightSum = showResult ? result.contributions.reduce((s, m) => s + m.weight, 0) || 1 : 1;
   const healthLabel = health === 'ok' ? t('healthOk') : health === 'down' ? t('healthDown') : t('healthChecking');
   const maxPpsqm = compRows.reduce((m, r) => Math.max(m, r.ppsqm), 0);
 
@@ -451,6 +480,25 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
             <div className="col-span-2">
               <NumberField label={t('buildingAge')} value={form.buildingAge} min={0} max={100} integer optional onChange={(buildingAge) => patch({ buildingAge })} />
             </div>
+            {SHOW_PLOT_FACTS && (form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
+              <div className="col-span-2">
+                <NumberField label={t('landSqwa')} value={form.landSqwa} min={5} max={20000} optional onChange={(landSqwa) => patch({ landSqwa })} />
+              </div>
+            )}
+            {SHOW_PLOT_FACTS && (form.propertyType === 'house' || form.propertyType === 'townhome') && (
+              <NumberField label={t('floors')} value={form.floors} min={1} max={5} integer optional onChange={(floors) => patch({ floors })} />
+            )}
+            {SHOW_PLOT_FACTS && (form.propertyType === 'house' || form.propertyType === 'townhome' || form.propertyType === 'land') && (
+              <label className="col-span-2 flex items-center gap-2 text-xs font-medium text-ink-primary">
+                <input
+                  type="checkbox"
+                  checked={form.corner === true}
+                  onChange={(event) => patch({ corner: event.target.checked ? true : undefined })}
+                  className="h-4 w-4 accent-primary"
+                />
+                {t('corner')}
+              </label>
+            )}
             {(form.propertyType === 'house' || form.propertyType === 'townhome') && (
               <div className="col-span-2">
                 <SelectField label={t('estate')} value={form.estate ?? ''} onChange={(v) => patch({ estate: v || undefined })}>
@@ -487,7 +535,17 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
             <div className="space-y-2.5">
               <div className="rounded-2xl border border-line bg-gradient-to-br from-white to-red-50/40 p-4 shadow-sm">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">{t('priceEstimate')}</p>
-                <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{fmtBaht(result.predictedPrice)}</p>
+                {rangeFirst ? (
+                  <>
+                    <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{`${fmtBaht(result.lowerBound)} – ${fmtBaht(result.upperBound)}`}</p>
+                    <p className="mt-1 text-xs text-ink-secondary">
+                      {t('midEstimate')}: <span className="font-semibold tabular-nums text-ink-primary">{fmtBaht(result.predictedPrice)}</span>
+                    </p>
+                    <p className="mt-1 text-[11px] text-amber-700">{t('lowAccuracyNote')}</p>
+                  </>
+                ) : (
+                  <p className="font-display text-3xl font-extrabold text-ink-primary tabular-nums">{fmtBaht(result.predictedPrice)}</p>
+                )}
                 <DecisionBadge decision={result.decision} />
                 <RangeBar
                   low={result.lowerBound}
@@ -502,7 +560,7 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
                     <span>{t('estateUnmeasured')}</span>
                   </p>
                 )}
-                {isLandCollateral(result.meta.collateral_type) && (
+                {!rangeFirst && isLandCollateral(result.meta.collateral_type) && (
                   <p className="mt-2 flex items-start gap-1.5 text-[11px] text-amber-700">
                     <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                     <span>{t('landLowAccuracy')}</span>
@@ -550,6 +608,13 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
               )}
             </div>
 
+            {resultPayload && resultPayload.year === DEFAULT_YEAR && (
+              <ForecastSection
+                estimate={{ predictedPrice: result.predictedPrice, lowerBound: result.lowerBound, upperBound: result.upperBound }}
+                propertyType={resultPayload.propertyType}
+              />
+            )}
+
             <Section title={t('comparables')} icon={Scale}>
               <ul className="divide-y divide-line rounded-2xl border border-line">
                 {compRows.map((row) => (
@@ -574,26 +639,6 @@ export default function PricePanel({ target, onClearTarget, onClose }) {
                   {t('thinSample')}
                 </p>
               )}
-            </Section>
-
-            <ExplanationSection data={explained.explanation} loading={explained.loading} fmtBaht={fmtBaht} />
-
-            <Section title={t('models')} icon={Layers}>
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-soft" aria-hidden="true">
-                {result.contributions.map((m) => (
-                  <span key={m.name} style={{ width: `${(m.weight / weightSum) * 100}%`, background: m.color }} />
-                ))}
-              </div>
-              <ul className="text-xs">
-                {result.contributions.map((m) => (
-                  <li key={m.name} className="flex items-center gap-2 py-1">
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: m.color }} aria-hidden="true" />
-                    <span className="flex-1 text-ink-secondary">{m.name}</span>
-                    <span className="tabular-nums text-ink-muted">{Math.round((m.weight / weightSum) * 100)}%</span>
-                    <span className="w-28 text-right tabular-nums text-ink-primary">{fmtBaht(m.prediction)}</span>
-                  </li>
-                ))}
-              </ul>
             </Section>
 
             <details>

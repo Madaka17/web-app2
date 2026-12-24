@@ -37,10 +37,9 @@ def body_for(row: dict) -> dict | None:
     if property_type is None:
         return None
 
-    area = row.get("area_sqm")
-    if area is None and row.get("land_sqwa") is not None:
-        area = row["land_sqwa"] * SQM_PER_SQWA
-    if area is None:
+    # 0 means "not stated", the same as null.
+    area = row.get("area_sqm") or (row.get("land_sqwa") or 0) * SQM_PER_SQWA
+    if not area:
         return None
 
     lat, lng = row["latitude"], row["longitude"]

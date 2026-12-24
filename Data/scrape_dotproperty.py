@@ -25,6 +25,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 import requests
 
+from scrape_progress import Progress
+
 BASE = "https://www.dotproperty.co.th"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -65,9 +67,13 @@ PAGE_CAP = 333          # site returns recycled listings past this page
 MAX_ITEMS = PAGE_CAP * 30
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RAW_PATH = os.path.join(HERE, "dotproperty_raw.jsonl")
-DONE_PATH = os.path.join(HERE, "dotproperty_done.txt")
-CSV_PATH = os.path.join(HERE, "dotproperty_listings.csv")
+
+
+def site_paths(site, out_dir):
+    """(raw jsonl, done txt, csv) for one site inside out_dir."""
+    return (os.path.join(out_dir, f"{site}_raw.jsonl"),
+            os.path.join(out_dir, f"{site}_done.txt"),
+            os.path.join(out_dir, f"{site}_listings.csv"))
 
 LD_RE = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
 CARD_RE = re.compile(r'data-testid="unit-search-result-item-details"[^>]*>(.*?)</div>', re.S)
@@ -169,29 +175,37 @@ def count_items(path):
     return int(m.group(1)) if m else 0
 
 
+def pages_for(n):
+    """Pages the site will serve for n items, capped at PAGE_CAP."""
+    return min(-(-n // 30), PAGE_CAP)
+
+
 def plan_jobs():
     """Split each (type, province) query until every job is under PAGE_CAP pages;
-    the site recycles listings past page ~333, so bigger queries lose rows."""
+    the site recycles listings past page ~333, so bigger queries lose rows.
+    Each job is (path, prov_slug, type_slug, total_pages or None)."""
     jobs = []
     for type_slug in TYPES:
         for prov_slug in PROVINCES:
             base = f"{type_slug}/{prov_slug}"
-            if count_items(base) <= MAX_ITEMS or prov_slug != "bangkok":
-                jobs.append((base, prov_slug, type_slug))
+            n = count_items(base)
+            if n <= MAX_ITEMS or prov_slug != "bangkok":
+                jobs.append((base, prov_slug, type_slug, pages_for(n)))
                 continue
             for dist in BANGKOK_DISTRICTS:
                 path = f"{base}/{dist}"
-                if count_items(path) <= MAX_ITEMS:
-                    jobs.append((path, prov_slug, type_slug))
+                n = count_items(path)
+                if n <= MAX_ITEMS:
+                    jobs.append((path, prov_slug, type_slug, pages_for(n)))
                 else:
-                    jobs += [(f"{path}/{b}", prov_slug, type_slug) for b in BEDROOM_SLUGS]
+                    jobs += [(f"{path}/{b}", prov_slug, type_slug, None) for b in BEDROOM_SLUGS]
     return jobs
 
 
-def load_done():
-    if not os.path.exists(DONE_PATH):
+def load_done(path):
+    if not os.path.exists(path):
         return set()
-    with open(DONE_PATH, encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         return set(line.strip() for line in f if line.strip())
 
 
@@ -201,18 +215,25 @@ def main():
                     help=f"cap pages per job (site recycles past {PAGE_CAP})")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--delay", type=float, default=0.5)
+    ap.add_argument("--out-dir", default=HERE, help="where raw/done/csv files go (created if missing)")
     args = ap.parse_args()
 
-    done = load_done()
-    raw = open(RAW_PATH, "a", encoding="utf-8")
-    done_f = open(DONE_PATH, "a", encoding="utf-8")
+    os.makedirs(args.out_dir, exist_ok=True)
+    raw_path, done_path, csv_path = site_paths("dotproperty", args.out_dir)
+    done = load_done(done_path)
+    raw = open(raw_path, "a", encoding="utf-8")
+    done_f = open(done_path, "a", encoding="utf-8")
     total = 0
 
     jobs = plan_jobs()
+    progress = Progress("dotproperty", len(jobs))
     print(f"{len(jobs)} jobs planned", flush=True)
-    for path, prov_slug, type_slug in jobs:
+    for path, prov_slug, type_slug, pages in jobs:
         if f"{path}:END" in done:
+            progress.skip_job()
             continue
+        total_pages = min(pages, args.max_pages) if pages is not None else None
+        progress.start_job(path, total_pages)
         page = 1
         finished = False
         with ThreadPoolExecutor(max_workers=args.workers) as ex:
@@ -233,7 +254,7 @@ def main():
                 for fut in as_completed(batch):
                     pg, rows = fut.result()
                     if rows is None:
-                        print(f"FAIL {path} page {pg}", file=sys.stderr, flush=True)
+                        progress.note(f"FAIL {path} page {pg}")
                         continue
                     if not rows:
                         finished = True
@@ -242,25 +263,28 @@ def main():
                         raw.write(json.dumps(r, ensure_ascii=False) + "\n")
                     done_f.write(f"{path}:{pg}\n")
                     total += len(rows)
+                    progress.page_done(total)
                 raw.flush()
                 done_f.flush()
         done_f.write(f"{path}:END\n")
         done_f.flush()
-        print(f"{path}: done through page {page - 1}, rows so far {total}", flush=True)
+        progress.job_done()
 
+    progress.close()
     raw.close()
     done_f.close()
-    build_csv()
+    print(f"dotproperty: {total} rows fetched this run", flush=True)
+    build_csv(raw_path, csv_path)
 
 
-def build_csv():
+def build_csv(raw_path, csv_path):
     rows = []
-    with open(RAW_PATH, encoding="utf-8") as f:
+    with open(raw_path, encoding="utf-8") as f:
         for line in f:
             rows.append(json.loads(line))
     df = pd.DataFrame(rows).drop_duplicates(subset="listing_id", keep="last")
-    df.to_csv(CSV_PATH, index=False, encoding="utf-8-sig")
-    print(f"wrote {len(df)} unique listings to {CSV_PATH}", flush=True)
+    df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+    print(f"wrote {len(df)} unique listings to {csv_path}", flush=True)
 
 
 if __name__ == "__main__":

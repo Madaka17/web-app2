@@ -1,0 +1,88 @@
+{
+  "runs": [
+    {
+      "k": null,
+      "val_mdape": 13.582992820955901,
+      "val_mdape_by_type": {
+        "คอนโด": 11.254094286784147,
+        "ทาวน์เฮ้าส์": 17.68736099569943,
+        "ที่ดิน": 29.98046221376204,
+        "บ้านเดี่ยว": 19.7910243486119
+      },
+      "weights": {
+        "CatBoost": 0.55,
+        "LightGBM": 0.35,
+        "XGBoost": 0.1
+      },
+      "fit_rows": 72810,
+      "stale_days": 365,
+      "stale": {
+        "days": 365,
+        "dropped": 109876,
+        "dropped_by_source": {
+          "baania": 100117,
+          "dotproperty": 9759
+        },
+        "fit_rows_left": 72810
+      },
+      "fit_clean": null,
+      "dedupe": true
+    },
+    {
+      "k": null,
+      "val_mdape": 13.412379905070162,
+      "val_mdape_by_type": {
+        "คอนโด": 11.168246906411984,
+        "ทาวน์เฮ้าส์": 16.592062733573904,
+        "ที่ดิน": 28.30200152016405,
+        "บ้านเดี่ยว": 20.328122773279404
+      },
+      "weights": {
+        "CatBoost": 0.45,
+        "LightGBM": 0.4,
+        "XGBoost": 0.15
+      },
+      "fit_rows": 83995,
+      "stale_days": 730,
+      "stale": {
+        "days": 730,
+        "dropped": 98691,
+        "dropped_by_source": {
+          "baania": 95350,
+          "dotproperty": 3341
+        },
+        "fit_rows_left": 83995
+      },
+      "fit_clean": null,
+      "dedupe": true
+    }
+  ],
+  "best": {
+    "k": null,
+    "val_mdape": 13.412379905070162,
+    "val_mdape_by_type": {
+      "คอนโด": 11.168246906411984,
+      "ทาวน์เฮ้าส์": 16.592062733573904,
+      "ที่ดิน": 28.30200152016405,
+      "บ้านเดี่ยว": 20.328122773279404
+    },
+    "weights": {
+      "CatBoost": 0.45,
+      "LightGBM": 0.4,
+      "XGBoost": 0.15
+    },
+    "fit_rows": 83995,
+    "stale_days": 730,
+    "stale": {
+      "days": 730,
+      "dropped": 98691,
+      "dropped_by_source": {
+        "baania": 95350,
+        "dotproperty": 3341
+      },
+      "fit_rows_left": 83995
+    },
+    "fit_clean": null,
+    "dedupe": true
+  }
+}

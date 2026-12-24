@@ -33,8 +33,17 @@ from urllib.parse import unquote
 import pandas as pd
 from curl_cffi import requests
 
+from scrape_progress import Progress
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TZ = timezone(timedelta(hours=7))
+
+
+def site_paths(site, out_dir):
+    """(raw jsonl, done txt, csv) for one site inside out_dir."""
+    return (os.path.join(out_dir, f"{site}_raw.jsonl"),
+            os.path.join(out_dir, f"{site}_done.txt"),
+            os.path.join(out_dir, f"{site}_listings.csv"))
 
 METRO = ["กรุงเทพมหานคร", "นนทบุรี", "ปทุมธานี", "สมุทรปราการ", "สมุทรสาคร", "นครปฐม"]
 TAG_RE = re.compile(r"<[^>]+>")
@@ -71,15 +80,36 @@ def row(**kw):
         "bedrooms", "bathrooms", "area_sqm", "land_sqwa", "price_thb", "price_per_sqm",
         "sub_district", "district", "province", "latitude", "longitude", "date_posted",
         "description", "image_url", "source", "source_page",
-        "project_id", "built_year", "transit_m", "transit_station")}
+        "project_id", "built_year", "transit_m", "transit_station", "area_text")}
     base.update(kw)
     return base
 
 
 # ---------------------------------------------------------------- ddproperty
-DD_BASE = "https://www.ddproperty.com/รวมประกาศขาย/ใน"
+DD_BASE = "https://www.ddproperty.com"
+DD_TYPES = ["ขายคอนโด", "ขายบ้านเดี่ยว", "ขายทาวน์เฮ้าส์", "ขายที่ดิน"]
 DD_PROVINCES = ["กรุงเทพ-th10", "นนทบุรี-th12", "ปทุมธานี-th13", "สมุทรปราการ-th11",
                 "สมุทรสาคร-th74", "นครปฐม-th73"]
+# "332 ตร.ม. (land)", "1 ไร่ (land)", "50 ตร.ว. (land)"
+DD_AREA_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*(ตร\.ม\.|ตร\.ว\.|ไร่)")
+
+
+def dd_land_sqwa(text):
+    """Land area in square wah from a card area string; None for floor area or unknown units."""
+    if not text or "(land)" not in text:
+        return None
+    m = DD_AREA_RE.search(text)
+    if not m:
+        return None
+    val = float(m.group(1).replace(",", ""))
+    unit = m.group(2)
+    if unit == "ตร.ม.":
+        return val / 4
+    if unit == "ตร.ว.":
+        return val
+    if unit == "ไร่":
+        return val * 400
+    return None
 
 
 # Badge text carries the completion year in CE: "ปีที่สร้างเสร็จ: 2021" or "โครงการใหม่: 2026".
@@ -109,7 +139,18 @@ def dd_extras(x):
 
 
 def dd_jobs():
-    return [(p, f"{DD_BASE}{p}?page={{page}}") for p in DD_PROVINCES]
+    """One job per (type, province)."""
+    return [(f"{t}/{p}", f"{DD_BASE}/{t}/ใน{p}?page={{page}}")
+            for t in DD_TYPES for p in DD_PROVINCES]
+
+
+def dd_total_pages(url):
+    """paginationData.totalPages from a ddproperty results page, or None."""
+    try:
+        d = next_data(fetch(url))
+        return int(d["props"]["pageProps"]["pageData"]["data"]["paginationData"]["totalPages"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def dd_parse(html, job, page):
@@ -127,6 +168,7 @@ def dd_parse(html, job, page):
             continue
         add = x.get("additionalData") or {}
         posted = (x.get("postedOn") or {}).get("unix")
+        area_text = (x.get("area") or {}).get("localeStringValue")
         rows.append(row(
             listing_id=str(x["id"]),
             url=x.get("url"),
@@ -135,6 +177,8 @@ def dd_parse(html, job, page):
             bedrooms=x.get("bedrooms"),
             bathrooms=x.get("bathrooms"),
             area_sqm=x.get("floorArea"),
+            land_sqwa=dd_land_sqwa(area_text),
+            area_text=area_text,
             price_thb=(x.get("price") or {}).get("value"),
             price_per_sqm=num((x.get("pricePerArea") or {}).get("localeStringValue")),
             sub_district=add.get("areaText"),
@@ -156,6 +200,8 @@ HF_PROVINCES = {"กรุงเทพฯ": "กรุงเทพมหาน�
                 "สมุทรปราการ": "สมุทรปราการ", "สมุทรสาคร": "สมุทรสาคร", "นครปฐม": "นครปฐม"}
 HF_BEDROOMS = ["สตูดิโอ", "1ห้องนอน", "2ห้องนอน", "3ห้องนอน", "4ห้องนอน"]
 HF_CAP = 5000  # site returns nothing past page 167 (30 x 167)
+# card icon alt text: English (Oct 2026) or Thai (Dec 2026)
+HF_LABELS = {"ประเภทบ้าน": "property type", "เตียง": "beds", "ที่อาบน้ำ": "baths", "ขนาด": "space"}
 HF_SNIPPET_RE = re.compile(r"<div class='snippet'>(.*?)<ul class=\"snippet-info\">(.*?)</ul>", re.S)
 
 
@@ -194,7 +240,8 @@ def hf_parse(html, job, page):
         get = lambda cls: (re.search(rf"class=['\"]{cls}['\"]>(.*?)</p>", head, re.S) or [None, None])[1]
         addr = [a.strip() for a in (get("snippet-address") or "").split(",")]
         desc = re.findall(r'class="snippet-description-2 snippet-description">(.*?)</p>', head, re.S)
-        li = dict(re.findall(r'alt="([^"]+)"/>\s*([^<]*)</li>', info))
+        li = {HF_LABELS.get(k, k): v.strip()
+              for k, v in re.findall(r'alt="([^"]+)"/>\s*([^<]*)</li>', info)}
         r = row(
             listing_id=m.group(2), url=m.group(1), title=get("snippet-title"),
             property_type=li.get("property type"),
@@ -413,16 +460,17 @@ def scrape_job(parse, url_tpl, job, page):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--site", required=True, choices=SITES)
-    ap.add_argument("--target", type=int, default=50000, help="stop after this many unique listings")
+    ap.add_argument("--target", type=int, default=10**9, help="stop after this many unique listings")
     ap.add_argument("--max-pages", type=int, default=None, help="cap pages per job")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--delay", type=float, default=0.3)
+    ap.add_argument("--out-dir", default=HERE, help="where raw/done/csv files go (created if missing)")
     args = ap.parse_args()
 
     plan, parse, site_cap = SITES[args.site]
     max_pages = args.max_pages or site_cap
-    raw_path = os.path.join(HERE, f"{args.site}_raw.jsonl")
-    done_path = os.path.join(HERE, f"{args.site}_done.txt")
+    os.makedirs(args.out_dir, exist_ok=True)
+    raw_path, done_path, csv_path = site_paths(args.site, args.out_dir)
 
     done = load_done(done_path)
     ids = load_ids(raw_path)
@@ -430,12 +478,22 @@ def main():
     done_f = open(done_path, "a", encoding="utf-8")
 
     jobs = plan()
+    progress = Progress(args.site, len(jobs))
+    ran = 0
     print(f"{len(jobs)} jobs planned, {len(ids)} listings already saved", flush=True)
     for job, url_tpl in jobs:
         if len(ids) >= args.target:
             break
         if f"{job}:END" in done:
+            progress.skip_job()
             continue
+        total_pages = None
+        if args.site == "ddproperty":
+            total_pages = dd_total_pages(url_tpl.format(page=1))
+            if total_pages is not None:
+                total_pages = min(total_pages, max_pages)
+        progress.start_job(job, total_pages)
+        ran += 1
         page = 1
         finished = exhausted = False
         with ThreadPoolExecutor(max_workers=args.workers) as ex:
@@ -456,7 +514,7 @@ def main():
                 for fut in as_completed(batch):
                     pg, rows = fut.result()
                     if rows is None:
-                        print(f"FAIL {job} page {pg}", file=sys.stderr, flush=True)
+                        progress.note(f"FAIL {job} page {pg}")
                         continue
                     if not rows:
                         finished = exhausted = True
@@ -465,6 +523,7 @@ def main():
                         raw.write(json.dumps(r, ensure_ascii=False) + "\n")
                         ids.add(r["listing_id"])
                     done_f.write(f"{job}:{pg}\n")
+                    progress.page_done(len(ids))
                 raw.flush()
                 done_f.flush()
         # A --max-pages smoke cap is not the end of the job: marking it END
@@ -472,14 +531,16 @@ def main():
         if exhausted or (finished and max_pages >= site_cap):
             done_f.write(f"{job}:END\n")
             done_f.flush()
-        print(f"{job}: done through page {page - 1}, unique so far {len(ids)}", flush=True)
+        progress.job_done()
 
+    progress.close()
     raw.close()
     done_f.close()
-    build_csv(args.site, raw_path)
+    print(f"{args.site}: {ran} jobs run this time, {len(ids)} unique listings in raw file", flush=True)
+    build_csv(raw_path, csv_path)
 
 
-def build_csv(site, raw_path):
+def build_csv(raw_path, csv_path):
     rows = []
     with open(raw_path, encoding="utf-8") as f:
         for line in f:
@@ -487,9 +548,8 @@ def build_csv(site, raw_path):
     df = pd.DataFrame(rows).drop_duplicates(subset="listing_id", keep="last")
     df["province"] = df["province"].replace({"กรุงเทพ": "กรุงเทพมหานคร", "BANGKOK": "กรุงเทพมหานคร"})
     df = df[df["province"].isin(METRO)]  # baania's province filter leaks other provinces
-    out = os.path.join(HERE, f"{site}_listings.csv")
-    df.to_csv(out, index=False, encoding="utf-8-sig")
-    print(f"wrote {len(df)} unique listings to {out}", flush=True)
+    df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+    print(f"wrote {len(df)} unique listings to {csv_path}", flush=True)
 
 
 if __name__ == "__main__":

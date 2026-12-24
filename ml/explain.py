@@ -21,6 +21,7 @@ GROUPS: dict[str, list[str]] = {
         "dt_ppsqm", "dt_n", "dt_iqr", "sd_ppsqm", "sd_n", "latitude", "longitude",
         "transit_m", "geo1_ppsqm", "geo1_n", "geo2_ppsqm", "geo2_n", "knn_ppsqm",
         "knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "knn_dist_m",
+        "kern_unit_ppsqm", "kern_unit_n", "kern_area_ppsqm", "kern_area_n",
     ],
     "comparables": [
         "band_ppsqm", "band_n", "comp_ppsqm", "comp_n", "comp_age", "comp_gap",

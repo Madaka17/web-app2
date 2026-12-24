@@ -116,3 +116,12 @@ button { font-family: inherit; }
 .tos-document li { margin-top: .25rem; margin-bottom: .4rem; line-height: 1.7; }
 .tos-document b { font-weight: 500; color: #1a1a1a; }
 .tos-document a { color: #c41e3a; text-decoration: underline; text-underline-offset: 2px; }
+
+/* 3D map: target pin and the price label below it, clear of the column */
+.map3d-pin { position: relative; width: 18px; height: 18px; cursor: grab; }
+.map3d-dot { display: block; width: 18px; height: 18px; border-radius: 9999px; background: #d32f2f; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
+.map3d-label {
+  position: absolute; top: 24px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  background: #fff; color: #1a1a1a; font-size: 12px; font-weight: 700; line-height: 1.4;
+  padding: 2px 8px; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.35); pointer-events: none;
+}

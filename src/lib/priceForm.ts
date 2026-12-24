@@ -22,6 +22,8 @@ export interface PriceTarget {
   lng: number;
   source: "map" | "listing" | "project";
   point?: MapPoint;
+  /** The pin is being dragged, so predictions should follow without the usual pause. */
+  live?: boolean;
 }
 
 export function isInCoverage(lat: number, lng: number): boolean {
@@ -43,6 +45,9 @@ export function targetPatch(target: PriceTarget): Partial<PredictionInput> {
   const patch: Partial<PredictionInput> = { project: undefined, estate: undefined };
   const point = target.point;
   if (!point) return patch;
+  // A picked listing or project replaces the bedrooms of the one picked before it.
+  patch.bedrooms = undefined;
+  patch.bathrooms = undefined;
 
   if (point.kind === "listing") {
     const propertyType = listingPropertyType(point.group);
@@ -63,6 +68,11 @@ export function targetPatch(target: PriceTarget): Partial<PredictionInput> {
   }
   return patch;
 }
+
+/** Property types whose request carries landSqwa and corner (ml/api.py SIZE_TYPES). */
+const SIZE_TYPES = new Set<PredictionInput["propertyType"]>(["house", "townhome", "land"]);
+/** Property types whose request carries floors (ml/api.py FLOOR_TYPES). */
+const FLOOR_TYPES = new Set<PredictionInput["propertyType"]>(["house", "townhome"]);
 
 /** Clamps a required number to [lo, hi]; a non-finite value takes the fallback. */
 function fitRequired(value: number, fallback: number, lo: number, hi: number, integer: boolean): number {
@@ -92,6 +102,10 @@ export function toPayload(form: PredictionInput, target: PriceTarget | null): Pr
     bedrooms: fitOptional(form.bedrooms, 0, 20, false),
     bathrooms: fitOptional(form.bathrooms, 0, 20, false),
     buildingAge: fitOptional(form.buildingAge, 0, 100, false),
+    // Plot size and corner apply to house, townhouse and land; floors to house and townhouse.
+    landSqwa: SIZE_TYPES.has(form.propertyType) ? fitOptional(form.landSqwa, 5, 20000, false) : undefined,
+    floors: FLOOR_TYPES.has(form.propertyType) ? fitOptional(form.floors, 1, 5, true) : undefined,
+    corner: SIZE_TYPES.has(form.propertyType) && form.corner === true ? true : undefined,
   };
   if (!target) {
     return { ...fitted, lat: undefined, lng: undefined, project: undefined };

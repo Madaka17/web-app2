@@ -7,7 +7,7 @@ target is the asking price (price_thb), not a recorded appraisal. Six columns
 are usable as features: collateral_type, district, province, area_sqm, n_units
 (always 1 - listings have no unit count), year (from date_posted).
 
-Sources (all Bangkok + metropolitan area, scraped 2026-09-18):
+Sources (all Bangkok + metropolitan area, scraped 2026-10-08):
   dotproperty, ddproperty, hipflat, baania - used.
   livinginsider - NOT used: its list pages carry a marketing "zone" but no
   district, and the location map the API serves is keyed by district.
@@ -29,6 +29,7 @@ BEFORE the row being described - see build_training_frame.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -38,10 +39,42 @@ import pandas as pd
 from sklearn.neighbors import BallTree
 
 from estate import ESTATE_TYPES, IN_ESTATE, estate_flag, quality_flags
+from text_facts import text_facts
 
 DATA_DIR = Path(__file__).parent.parent / "Data"
 SOURCES = ("dotproperty", "ddproperty", "hipflat", "baania")
-SCRAPE_DATE = "2026-09-18"
+SCRAPE_DATE = "2026-10-08"
+# Extra scrape folders read after the defaults, e.g. "dir|2026-12-12;dir2|2027-01-03".
+# Later entries win ties in drop_duplicates(keep="last"). Unset -> no extra data.
+def _parse_extra_data(raw: str) -> tuple:
+    out = []
+    for entry in raw.split(";"):
+        if not entry.strip():
+            continue
+        dir_part, sep, date_part = entry.partition("|")
+        if not sep or not dir_part.strip() or not date_part.strip():
+            raise ValueError(
+                f"OPENPLOT_EXTRA_DATA entry {entry.strip()!r} is malformed; "
+                "expected <dir>|<YYYY-MM-DD> (separate entries with ';')")
+        out.append((Path(dir_part.strip()), date_part.strip()))
+    return tuple(out)
+
+
+EXTRA_DATA = _parse_extra_data(os.environ.get("OPENPLOT_EXTRA_DATA", ""))
+# Road index (build_roads.py) for OPENPLOT_ROADS. Unset -> roads.py is never imported
+# and ROAD_COLS stays empty, so FEATURES is unchanged.
+ROADS_PATH = os.environ.get("OPENPLOT_ROADS") or None
+ROAD_COLS: tuple = ()
+if ROADS_PATH:
+    import roads
+    ROAD_COLS = roads.ROAD_FEATURES
+
+# Stale listings (asked long ago, never sold): OPENPLOT_STALE_FEATURE=1 adds listing age
+# and source as model features. Unset, FEATURES is unchanged.
+STALE_FEATURE = os.environ.get("OPENPLOT_STALE_FEATURE", "") == "1"
+STALE_COLS: tuple = ("listing_age_d", "source") if STALE_FEATURE else ()
+# The app prices every listing as a fresh ddproperty listing.
+SERVE_SOURCE = "ddproperty"
 
 # Listing types the app prices. Shops, warehouses, hotels etc. are dropped.
 PROPERTY_TYPES = ("คอนโด", "บ้านเดี่ยว", "ทาวน์เฮ้าส์", "ที่ดิน")
@@ -49,6 +82,8 @@ PROPERTY_TYPES = ("คอนโด", "บ้านเดี่ยว", "ทา�
 TYPE_ALIASES = {"บ้าน": "บ้านเดี่ยว", "ทาวน์โฮม": "ทาวน์เฮ้าส์"}
 
 CATEGORICAL = ["collateral_type", "province", "district", "sub_district"]
+if STALE_FEATURE:
+    CATEGORICAL.append("source")
 # Hipflat list pages carry no sub-district; its rows fall back to the district.
 NO_SUBDISTRICT = "ไม่ระบุ"
 # Everything below is derived in add_features(); none of it is a raw column.
@@ -99,8 +134,14 @@ NUMERIC = [
 BASE_FEATURES = CATEGORICAL + NUMERIC
 # Computed by add_features; features_v2 (accepted on main's protocol) is served.
 EXTRA_V2 = ("knn_sz_ppsqm", "knn_sz_dist_m", "knn_iqr", "proj_area_ratio")
+# Read from the listing text (text_facts): plot size in wa, floors, corner.
+EXTRA_V3 = ("land_sqwa", "floors", "corner")
+# Prices of nearby listings weighted by distance and size (see _kernel_features), 2026-12-24.
+EXTRA_V4 = ("kern_unit_ppsqm", "kern_unit_n", "kern_area_ppsqm", "kern_area_n")
 # The served feature list: every model is trained and predicted on this, and the bundle records it.
-FEATURES = BASE_FEATURES + list(EXTRA_V2)
+# "source" is already in BASE_FEATURES when STALE_FEATURE (it joins CATEGORICAL), so skip it here.
+FEATURES = BASE_FEATURES + list(EXTRA_V2) + list(EXTRA_V4) + list(ROAD_COLS) + [
+    c for c in STALE_COLS if c not in BASE_FEATURES]
 TARGET = "appraisal_value"
 
 # Appraisals below this are data-entry noise (the raw min is 0.01 THB).
@@ -153,13 +194,22 @@ KNN_K = 15
 KNN_SZ_POOL = 100
 SIZE_RATIO = (0.7, 1.43)
 KNN_SZ_MIN = 3
+# Kernel comparables: weight = exp(-metres / h_m) * exp(-0.5 * (log size ratio / h_size)^2)
+# over the KERN_POOL nearest. "unit" finds near-identical units in the same building,
+# "area" the neighbourhood's similar sizes. Widest first: each falls back to the one before.
+KERN_POOL = 150
+KERNELS = (("kern_area", 400.0, 0.25), ("kern_unit", 75.0, 0.10))
+# The weight the wider estimate gets, counted in perfectly matching listings.
+KERN_PRIOR = 0.5
+# A neighbour's log price is held within this distance of knn_sz_ppsqm, so one typo cannot dominate.
+KERN_CLIP = 1.0
 # Out-of-fold comparables for fit rows: each row is described by the other folds.
 OOF_FOLDS = 5
 # Stand-in for a fact the listing does not state; trees split it off cleanly.
 UNKNOWN = -1.0
 # Columns load_raw provides that a serve-time row may not have.
 OPTIONAL = ["bedrooms", "bathrooms", "latitude", "longitude", "project_key",
-            "building_age", "transit_m", "estate"]
+            "building_age", "transit_m", "estate", *EXTRA_V3]
 
 
 def _squash(text: str) -> str:
@@ -227,23 +277,94 @@ def _spread_by_project(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+NEAR_DUP_PRICE_TOL = 0.015
+
+
+def _same_project(a, b) -> bool:
+    """A missing project key never blocks a merge; two known keys must be equal."""
+    return bool(pd.isna(a) or pd.isna(b) or a == b)
+
+
+def dedupe_near(df: pd.DataFrame, price_tol: float = NEAR_DUP_PRICE_TOL) -> pd.DataFrame:
+    """Keep one row per cross-site copy of a listing.
+
+    Rows are grouped by type, district, rounded area and bedrooms. Inside a group,
+    prices are walked in order; a row joins the open cluster while its price is within
+    price_tol of the cluster's first price, its source is not already in it, and its
+    project_key does not contradict the cluster's (two known, different keys never merge).
+    Same-site pairs are never merged. The latest posting in each cluster is kept.
+    Rows missing property_type, district or area_sqm are neither clustered nor dropped.
+    """
+    posted = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
+    usable = df[["property_type", "district", "area_sqm"]].notna().all(axis=1).to_numpy()
+    frame = pd.DataFrame({
+        "t": df["property_type"].to_numpy(),
+        "d": df["district"].to_numpy(),
+        "a": df["area_sqm"].round().to_numpy(),
+        "b": df["bedrooms"].to_numpy(),
+        "p": df["price_thb"].to_numpy(dtype=float),
+        "s": df["source"].to_numpy(),
+        "k": df["project_key"].to_numpy(),
+        "posted": posted.fillna(pd.Timestamp(0, tz="UTC")).to_numpy(),
+        "pos": np.arange(len(df)),
+    })[usable]
+    drop: list[int] = []
+    for _, grp in frame.groupby(["t", "d", "a", "b"], dropna=False, sort=False):
+        clusters: list[list] = []
+        cur: list = []
+        anchor = np.nan
+        sources: set = set()
+        cluster_key = None
+        for row in grp.sort_values("p", kind="stable").itertuples(index=False):
+            if (cur and row.p <= anchor * (1 + price_tol) and row.s not in sources
+                    and _same_project(row.k, cluster_key)):
+                cur.append(row)
+                sources.add(row.s)
+                if pd.isna(cluster_key):
+                    cluster_key = row.k
+            else:
+                if cur:
+                    clusters.append(cur)
+                cur, anchor, sources, cluster_key = [row], row.p, {row.s}, row.k
+        if cur:
+            clusters.append(cur)
+        for members in clusters:
+            keeper = max(members, key=lambda r: r.posted)
+            drop.extend(r.pos for r in members if r.pos != keeper.pos)
+    keep = np.ones(len(df), dtype=bool)
+    keep[drop] = False
+    return df.iloc[np.flatnonzero(keep)]
+
+
+def listing_age_days(snapshot: pd.Series, posted: pd.Series) -> pd.Series:
+    """Days from the posting date to the scrape that saw the listing, floored at 0.
+    NaN where the posting date is missing. snapshot is "YYYY-MM-DD"; posted is UTC."""
+    age = (pd.to_datetime(snapshot, utc=True) - posted).dt.days.astype(float)
+    return age.clip(lower=0)
+
+
 def load_raw() -> pd.DataFrame:
     cols = ["project_name", "property_type", "bedrooms", "bathrooms", "area_sqm", "price_thb",
             "sub_district", "district", "province", "date_posted", "latitude", "longitude",
             "built_year", "transit_m", "title", "description"]
     parts = []
-    for src in SOURCES:
-        df = pd.read_csv(DATA_DIR / f"{src}_listings.csv",
-                         usecols=lambda c: c in cols or c == "land_sqwa")
-        df["property_type"] = df["property_type"].replace(TYPE_ALIASES)
-        if "land_sqwa" in df:
-            # Land listings on baania give plot size in wa only (1 wa = 4 sqm).
-            land = (df["property_type"] == "ที่ดิน") & df["area_sqm"].isna()
-            df.loc[land, "area_sqm"] = df.loc[land, "land_sqwa"] * 4
-        if src == "hipflat":
-            df["date_posted"] = df["date_posted"].fillna(SCRAPE_DATE)
-        df["sub_district"] = df["sub_district"].fillna(NO_SUBDISTRICT)
-        parts.append(df.assign(source=src).reindex(columns=cols + ["source"]))
+    # Default folder first, then extra folders, so keep="last" prefers the newer copy.
+    sources = [(DATA_DIR, SCRAPE_DATE)] + list(EXTRA_DATA)
+    for directory, scrape_date in sources:
+        for src in SOURCES:
+            df = pd.read_csv(directory / f"{src}_listings.csv",
+                             usecols=lambda c: c in cols or c == "land_sqwa")
+            df["property_type"] = df["property_type"].replace(TYPE_ALIASES)
+            if "land_sqwa" in df:
+                # Land listings on baania give plot size in wa only (1 wa = 4 sqm), with
+                # area_sqm either empty or 0.
+                land = (df["property_type"] == "ที่ดิน") & ~(df["area_sqm"] > 0)
+                df.loc[land, "area_sqm"] = df.loc[land, "land_sqwa"] * 4
+            if src == "hipflat":
+                df["date_posted"] = df["date_posted"].fillna(scrape_date)
+            df["sub_district"] = df["sub_district"].fillna(NO_SUBDISTRICT)
+            parts.append(df.assign(source=src, snapshot=scrape_date)
+                         .reindex(columns=cols + ["source", "land_sqwa", "snapshot"]))
     df = pd.concat(parts, ignore_index=True)
     df = df[df["property_type"].isin(PROPERTY_TYPES)].dropna(subset=["date_posted"])
     # Coordinates outside Bangkok + ปริมณฑล are a mis-pinned map marker.
@@ -254,6 +375,8 @@ def load_raw() -> pd.DataFrame:
     df = _spread_by_project(df)
     text = df["title"].fillna("") + " " + df["description"].fillna("")
     df["estate"] = estate_flag(df["property_type"], df["project_key"], text)
+    facts = text_facts(text, df["property_type"], df["land_sqwa"])
+    df = df.assign(land_sqwa=facts["land_sqwa"], floors=facts["floors"], corner=facts["corner"])
     # Not features: what the text says about security and management, for
     # grading projects (projects.py).
     df = df.join(quality_flags(text))
@@ -262,10 +385,14 @@ def load_raw() -> pd.DataFrame:
     df = df.drop_duplicates(
         ["property_type", "area_sqm", "price_thb", "bedrooms", "district"],
         keep="last")
+    before_near = len(df)
+    df = dedupe_near(df)
+    dropped_near = before_near - len(df)
     date = pd.to_datetime(df["date_posted"], utc=True, format="ISO8601", errors="coerce")
     df = df[date.notna()]
     year = (date[date.notna()].dt.year + 543).astype(int)
-    return pd.DataFrame({
+    posted = date[date.notna()]
+    out = pd.DataFrame({
         "collateral_type": df["property_type"],
         "province": df["province"],
         "district": df["district"],
@@ -283,14 +410,23 @@ def load_raw() -> pd.DataFrame:
         "building_age": (year - 543 - df["built_year"]).clip(lower=0),
         "transit_m": df["transit_m"],
         "estate": df["estate"],
+        "land_sqwa": df["land_sqwa"],
+        "floors": df["floors"],
+        "corner": df["corner"],
         "security": df["security"],
         "juristic": df["juristic"],
         "rent_like": _rent_like(df["title"]),
         # Provenance and the parsed posting date: kept for reporting, not features.
         "source": df["source"],
-        "posted": date[date.notna()],
+        # Scrape date of the folder the row came from; drives recency weighting.
+        "snapshot": df["snapshot"],
+        "posted": posted,
+        # Days the listing had been up when it was scraped (0 = posted that day or later).
+        "listing_age_d": listing_age_days(df["snapshot"], posted),
         TARGET: df["price_thb"],
     })
+    out.attrs["dropped_near_dup"] = dropped_near
+    return out
 
 
 # A monthly price in the title ("13,000 บาทต่อเดือน") or a rent-only title is a
@@ -311,6 +447,9 @@ def clean(df: pd.DataFrame, ppsqm_trim: tuple[float, float] = PPSQM_TRIM) -> tup
     """Drop unusable rows. Returns the cleaned frame and a report of what went."""
     n0 = len(df)
     report = {"rows_in": n0}
+    # Read before any pandas operation: attrs are not guaranteed to survive filtering.
+    if "dropped_near_dup" in df.attrs:
+        report["dropped_near_dup"] = df.attrs["dropped_near_dup"]
 
     df = df.dropna(subset=[TARGET, "area_sqm", "collateral_type", "district", "province"])
     report["dropped_null"] = n0 - len(df)
@@ -382,6 +521,11 @@ def split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     model has never seen - which is how the app is used.
     """
     fold = assign_folds(df)
+    lock_path = os.environ.get("OPENPLOT_FOLD_LOCK")
+    if lock_path:
+        from fold_lock import apply_lock  # lazy: fold_lock imports this module
+        lock = pd.read_csv(lock_path, dtype=str, keep_default_na=False)
+        fold = apply_lock(df, fold, lock)
     test = df[fold == "test"]
     train = df[fold != "test"].assign(fold=fold[fold != "test"])
     return train.reset_index(drop=True), test.reset_index(drop=True)
@@ -558,6 +702,35 @@ def _geo_features(out: pd.DataFrame, ref: dict, fallback: np.ndarray) -> dict:
     return res
 
 
+def _kernel_features(out: pd.DataFrame, ref: dict, chunk: int = 20_000) -> dict:
+    """Weighted mean log ppsqm of nearby listings, and the total weight behind it.
+    Rows without a pin, and bundles whose index stores no areas, keep knn_sz_ppsqm and 0."""
+    parent = out["knn_sz_ppsqm"].to_numpy(dtype=float)
+    res = {}
+    for name, _, _ in KERNELS:
+        res[f"{name}_ppsqm"], res[f"{name}_n"] = parent.copy(), np.zeros(len(out))
+    coords = out[["latitude", "longitude"]].to_numpy(dtype=float)
+    pinned = ~np.isnan(coords).any(axis=1)
+    types = out["collateral_type"].to_numpy()
+    area = out["area_sqm"].to_numpy(dtype=float)
+    for ptype, index in ref["geo"].items():
+        if "area" not in index:
+            continue
+        of_type = np.flatnonzero(pinned & (types == ptype))
+        for start in range(0, len(of_type), chunk):
+            rows = of_type[start:start + chunk]
+            dist, ix = index["tree"].query(np.radians(coords[rows]), k=min(KERN_POOL, len(index["area"])))
+            size = np.log(index["area"][ix] / area[rows][:, None])
+            est = parent[rows]
+            lp = np.clip(index["lppsqm"][ix], est[:, None] - KERN_CLIP, est[:, None] + KERN_CLIP)
+            for name, h_m, h_size in KERNELS:
+                w = np.exp(-dist * EARTH_M / h_m - 0.5 * (size / h_size) ** 2)
+                total = w.sum(axis=1)
+                est = ((w * lp).sum(axis=1) + KERN_PRIOR * est) / (total + KERN_PRIOR)
+                res[f"{name}_ppsqm"][rows], res[f"{name}_n"][rows] = est, total
+    return res
+
+
 def _size_knn(index: dict, area: np.ndarray, dist: np.ndarray, ix: np.ndarray,
               knn_p: np.ndarray, knn_d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Median log ppsqm and farthest distance of the KNN_K nearest listings whose
@@ -592,6 +765,13 @@ def _shrink(med: np.ndarray, n: np.ndarray, parent: np.ndarray, k: float) -> np.
     n = np.nan_to_num(n)
     med = np.where(np.isnan(med), parent, med)
     return (n * med + k * parent) / (n + k)
+
+
+def attach_road_features(out: pd.DataFrame, lat, lon, path) -> pd.DataFrame:
+    """Attach the six road columns from the index at `path`; NaN pins get -1."""
+    import roads  # only reached when OPENPLOT_ROADS is set
+    feats = roads.load_index(path).features(lat, lon)
+    return out.assign(**{c: feats[c].to_numpy() for c in roads.ROAD_FEATURES})
 
 
 def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
@@ -675,11 +855,17 @@ def add_features(df: pd.DataFrame, ref: dict) -> pd.DataFrame:
     out["proj_ppsqm"] = _shrink(lookup(ref["proj"], proj_key, "med"), proj_n, sd, SHRINK["proj"])
     out["proj_n"] = np.nan_to_num(proj_n)
     out = out.assign(**_geo_features(out, ref, sd))
+    out = out.assign(**_kernel_features(out, ref))
     out["proj_area_ratio"] = _proj_area_ratio(out, ref)
     # A house that names (or snaps to) a project is in that estate.
     in_project = out["project_key"].notna() & out["collateral_type"].isin(ESTATE_TYPES)
     out["estate"] = out["estate"].astype(float).where(~(out["estate"].isna() & in_project), IN_ESTATE)
-    for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude"):
+    if ROADS_PATH:
+        # Raw lat/lon: NaN pins are handled inside the index lookup, before the UNKNOWN fill below.
+        out = attach_road_features(out, out["latitude"].to_numpy(dtype=float),
+                                   out["longitude"].to_numpy(dtype=float), ROADS_PATH)
+    for col in ("bedrooms", "bathrooms", "building_age", "transit_m", "estate", "latitude", "longitude",
+                *EXTRA_V3):
         out[col] = out[col].astype(float).fillna(UNKNOWN)
     return out
 
@@ -697,7 +883,7 @@ def _proj_area_ratio(out: pd.DataFrame, ref: dict) -> np.ndarray:
     return np.nan_to_num(ratio, nan=0.0)
 
 
-def build_training_frame(train: pd.DataFrame) -> pd.DataFrame:
+def build_training_frame(train: pd.DataFrame, click_rows: bool = False) -> pd.DataFrame:
     """Feature rows for fitting, each described only by OTHER rows.
 
     Building the comparable tables from the whole training set would let a row
@@ -710,22 +896,32 @@ def build_training_frame(train: pd.DataFrame) -> pd.DataFrame:
     (mask_optional): the web form rarely knows the project and often not the
     rooms or a map pin, and without this the models read "unknown" as "the
     kind of listing that never states it" instead of "not told".
+
+    With click_rows every pinned row is added a second time as a map click sees it
+    (form_view): the random blanking alone almost never produces that exact view, which
+    is the one the app is used with. Do not cross-validate on such a frame: the two
+    copies of a row would land in different folds.
     """
     rng = np.random.default_rng(FOLD_SEED)
     fold = rng.integers(0, OOF_FOLDS, len(train))
-    parts = [add_features(mask_optional(train[fold == k], rng), build_reference(train[fold != k]))
-             for k in range(OOF_FOLDS)]
-    return pd.concat(parts, ignore_index=True)
+    stated, clicked = [], []
+    for k in range(OOF_FOLDS):
+        ref, rows = build_reference(train[fold != k]), train[fold == k]
+        stated.append(add_features(mask_optional(rows, rng), ref))
+        if click_rows:
+            clicked.append(add_features(form_view(rows[rows["latitude"].notna()]), ref))
+    return pd.concat(stated + clicked, ignore_index=True)
 
 
 # Facts a listing may state but a user of the form may not know, blanked
 # together per group, each group independently with probability MASK_P.
 MASK_GROUPS = [["project_key"], ["bedrooms", "bathrooms"], ["latitude", "longitude"],
-               ["building_age", "transit_m"], ["estate"]]
+               ["building_age", "transit_m"], ["estate"], ["land_sqwa", "floors", "corner"]]
 MASK_P = 0.4
 # What an empty form sends: no project, rooms or building facts. A map pin may
 # still be there (the user clicked), so it is kept.
-FORM_HIDDEN = ["project_key", "bedrooms", "bathrooms", "building_age", "transit_m", "estate"]
+FORM_HIDDEN = ["project_key", "bedrooms", "bathrooms", "building_age", "transit_m", "estate",
+               "land_sqwa", "floors", "corner"]
 
 
 def mask_optional(df: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
@@ -738,7 +934,11 @@ def mask_optional(df: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
 
 def form_view(df: pd.DataFrame) -> pd.DataFrame:
     """The rows as the web form would describe them, for an honest app score."""
-    return df.assign(**{c: np.nan for c in FORM_HIDDEN})
+    out = df.assign(**{c: np.nan for c in FORM_HIDDEN})
+    if STALE_FEATURE:
+        # The form has no posting date: every app listing is a fresh ddproperty listing.
+        out = out.assign(listing_age_d=0.0, source=SERVE_SOURCE)
+    return out
 
 
 if __name__ == "__main__":

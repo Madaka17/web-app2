@@ -34,7 +34,7 @@ import pandas as pd
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-from decision import components, decide, wqs
+from decision import components, confidence_features, decide, wqs
 from estate import ESTATE_TYPES, IN_ESTATE, OUT_ESTATE
 from explain import ensemble_shap, group_shap
 import plan_ocr
@@ -63,6 +63,8 @@ LATEST_YEAR = max(METRICS["protocol"]["served_model_fit_years"])
 YEAR_MIN = min(METRICS["protocol"]["fit_years"])
 YEAR_MAX = max(METRICS["protocol"]["test_years"])
 
+SIZE_TYPES = {"บ้านเดี่ยว", "ทาวน์เฮ้าส์", "ที่ดิน"}  # land_sqwa and corner
+FLOOR_TYPES = {"บ้านเดี่ยว", "ทาวน์เฮ้าส์"}  # floors
 MODEL_COLORS = {"CatBoost": "#f97316", "LightGBM": "#22c55e", "XGBoost": "#3b82f6"}
 
 # Feature labels for the UI, in the model's own importance order.
@@ -106,6 +108,10 @@ FEATURE_LABELS = {
     "knn_dist_m": ("ระยะถึงประกาศเทียบเคียง", "MapPin"),
     "knn_sz_ppsqm": ("ราคาต่อ ตร.ม. ของประกาศใกล้เคียงที่ขนาดใกล้กัน", "MapPin"),
     "knn_sz_dist_m": ("ระยะถึงประกาศใกล้เคียงที่ขนาดใกล้กัน", "MapPin"),
+    "kern_unit_ppsqm": ("ราคาต่อ ตร.ม. ของประกาศที่ใกล้และขนาดเกือบเท่ากัน", "Building2"),
+    "kern_unit_n": ("จำนวนประกาศที่ใกล้และขนาดเกือบเท่ากัน", "Building2"),
+    "kern_area_ppsqm": ("ราคาต่อ ตร.ม. ของย่านใกล้เคียง ถ่วงตามระยะและขนาด", "MapPin"),
+    "kern_area_n": ("จำนวนประกาศเทียบเคียงในย่าน", "MapPin"),
     "knn_iqr": ("การกระจายราคาของประกาศใกล้เคียง", "MapPin"),
     "latitude": ("ละติจูด", "MapPin"),
     "longitude": ("ลองจิจูด", "MapPin"),
@@ -162,7 +168,10 @@ def _optional_float(body: dict, key: str, lo: float, hi: float) -> float | None:
     raw = body.get(key)
     if raw in (None, ""):
         return None
-    value = float(raw)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be a number") from None
     if not lo <= value <= hi:
         raise ValueError(f"{key} must be between {lo:g} and {hi:g}")
     return value
@@ -170,6 +179,23 @@ def _optional_float(body: dict, key: str, lo: float, hi: float) -> float | None:
 
 app = Flask(__name__)
 CORS(app)
+# Images are capped at 8 MB and base64 adds a third, so a larger body is never valid.
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
+# Mirrors COVERAGE in src/lib/priceForm.ts; applies to lat/lng sent in a request body.
+COVERAGE = {"latMin": 13.4, "latMax": 14.3, "lngMin": 99.8, "lngMax": 101.0}
+
+
+@app.errorhandler(413)
+def too_large(_e):
+    return jsonify({"status": "error", "code": "bad_image", "error": "request body is too large"}), 413
+
+
+def _json_body() -> dict | None:
+    """The JSON body: {} when absent or unparsable, None when it is not an object."""
+    body = request.get_json(silent=True)
+    if body is None:
+        return {}
+    return body if isinstance(body, dict) else None
 
 
 def _explain(featured: pd.DataFrame, price: float, area: float) -> dict:
@@ -324,10 +350,20 @@ def _priced(body: dict):
         bedrooms = _optional_float(body, "bedrooms", 0, 20)
         bathrooms = _optional_float(body, "bathrooms", 0, 20)
         building_age = _optional_float(body, "buildingAge", 0, 100)
+        land_sqwa = _optional_float(body, "landSqwa", 5, 20000)
+        floors = _optional_float(body, "floors", 1, 5)
+        if floors is not None and floors != int(floors):
+            raise ValueError("floors must be a whole number")
+        corner = body.get("corner")
+        if corner is not None and not isinstance(corner, bool):
+            raise ValueError("corner must be true or false")
     except (TypeError, ValueError) as e:
         return _error(str(e)), None
     if (lat is None) != (lng is None):
         return _error("lat and lng must be given together"), None
+    if lat is not None and not (COVERAGE["latMin"] <= lat <= COVERAGE["latMax"]
+                                and COVERAGE["lngMin"] <= lng <= COVERAGE["lngMax"]):
+        return _error("location is outside the covered area"), None
 
     # A chosen หมู่บ้าน names the project outright; without a click its pin
     # stands in for the location.
@@ -342,7 +378,7 @@ def _priced(body: dict):
     estate_raw = body.get("estate") or None
     if estate_project is not None:
         estate_raw = "in"
-    if estate_raw is not None and estate_raw not in ESTATE_VALUES:
+    if estate_raw is not None and (not isinstance(estate_raw, str) or estate_raw not in ESTATE_VALUES):
         return _error("estate must be 'in', 'out' or omitted"), None
 
     # A map click is more precise than the dropdown, so it wins when both are sent.
@@ -361,11 +397,17 @@ def _priced(body: dict):
     # Estates are a house and townhouse thing; for a condo or land it is ignored.
     if collateral_type not in ESTATE_TYPES:
         estate_raw, project_key = None, None
+    # Plot size and corner describe a house, townhouse or plot; floors only a building.
+    # Outside those types the fields are dropped (UNKNOWN), not rejected.
+    if collateral_type not in SIZE_TYPES:
+        land_sqwa, corner = None, None
+    if collateral_type not in FLOOR_TYPES:
+        floors = None
 
     try:
         n_units = max(1, min(4, int(body.get("nUnits", 1) or 1)))
         year = int(body.get("year", LATEST_YEAR))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return _error("nUnits and year must be integers"), None
     if not YEAR_MIN <= year <= YEAR_MAX:
         return _error(f"year must be between {YEAR_MIN} and {YEAR_MAX}"), None
@@ -383,6 +425,9 @@ def _priced(body: dict):
         "bedrooms": bedrooms,
         "bathrooms": bathrooms,
         "building_age": building_age,
+        "land_sqwa": np.nan if land_sqwa is None else land_sqwa,
+        "floors": np.nan if floors is None else floors,
+        "corner": np.nan if corner is None else float(corner),
         "project_key": project_key,
         "estate": ESTATE_VALUES[estate_raw] if estate_raw else np.nan,
     }])
@@ -421,7 +466,10 @@ def _priced(body: dict):
 
 @app.post("/api/predict")
 def predict():
-    error, p = _priced(request.get_json(silent=True) or {})
+    body = _json_body()
+    if body is None:
+        return _error("request body must be a JSON object")
+    error, p = _priced(body)
     if error is not None:
         return error
     area, lat, lng, location = p["area"], p["lat"], p["lng"], p["location"]
@@ -463,11 +511,23 @@ def predict():
     # Three-way decision: the same view and segment fallback as the interval
     # above, applied to the estate-adjusted per-model prices and blended price.
     decision = None
+    comp = components({n: np.array([p]) for n, p in per_model.items()},
+                      np.array([price]), featured)
+    confidence = BUNDLE.get("confidence", {}).get(view_key)
+    v2 = BUNDLE.get("decision_v2", {}).get(view_key)
     thresholds = BUNDLE.get("decision", {}).get(view_key)
-    if thresholds is not None:
+    if confidence is not None and v2 is not None:
+        # Learned P(error <= 10%), thresholded per property type.
+        seg = v2.get(collateral_type, v2["__default__"])
+        p10 = float(confidence.predict_proba(confidence_features(comp, featured))[0, 1])
+        label = decide(np.array([p10]), seg["alpha"], seg["beta"])[0]
+        decision = {"label": str(label), "score": round(p10, 3),
+                    "p_within10": round(p10, 3),
+                    "accept_mdape": seg["accept_mdape"],
+                    "components": {k: round(float(v), 3) for k, v in comp.iloc[0].items()},
+                    "alpha": seg["alpha"], "beta": seg["beta"]}
+    elif thresholds is not None:
         seg = thresholds.get(collateral_type, thresholds["__default__"])
-        comp = components({n: np.array([p]) for n, p in per_model.items()},
-                          np.array([price]), featured)
         score = float(wqs(comp)[0])
         label = decide(np.array([score]), seg["alpha"], seg["beta"])[0]
         decision = {"label": str(label), "score": round(score, 3),
@@ -520,7 +580,10 @@ def predict():
 
 @app.post("/api/explain")
 def explain():
-    error, p = _priced(request.get_json(silent=True) or {})
+    body = _json_body()
+    if body is None:
+        return _error("request body must be a JSON object")
+    error, p = _priced(body)
     if error is not None:
         return error
     return jsonify(_explain(p["featured"], p["price"], p["area"]))
@@ -542,6 +605,9 @@ def nearby():
         age = _optional_float(request.args, "buildingAge", 0, 100)
     except (KeyError, TypeError, ValueError) as e:
         return jsonify({"error": f"lat, lng required as numbers; radius 1000 or 2000; {e}"}), 400
+    # NaN fails both comparisons, so it is refused along with out-of-range values.
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return jsonify({"error": "lat must be within -90..90 and lng within -180..180"}), 400
     if radius not in GEO_RADII_M:
         return jsonify({"error": f"radius must be one of {list(GEO_RADII_M)}"}), 400
     type_key = request.args.get("type")
@@ -604,9 +670,12 @@ def _client_ip() -> str:
 
 @app.post("/api/plan/read")
 def plan_read():
-    body = request.get_json(silent=True) or {}
+    body = _json_body()
+    if body is None:
+        return jsonify({"status": "error", "code": "bad_image"}), 400
     try:
-        image = decode_image(body.get("image"), body.get("mime"))
+        mime = body.get("mime") if isinstance(body.get("mime"), str) else None
+        image = decode_image(body.get("image"), mime)
         return jsonify(PLAN_JOBS.submit(image, body["mime"], _client_ip()))
     except PlanError as e:
         status = {"bad_image": 400, "limit_ip": 429, "limit_day": 429, "busy": 503}.get(e.code, 502)

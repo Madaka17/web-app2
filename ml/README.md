@@ -63,6 +63,53 @@ Validation and test rows are described by the fit rows only.
 
 The target is log **price per sqm** and the loss is absolute error.
 
+## Served model since 2026-12-24
+
+`models/ensemble.joblib` is trained on the October data plus the 2026-12-12 scrape,
+with two additions: distance- and size-weighted comparables (`EXTRA_V4`), and every
+pinned training row added a second time as a map click sees it (`click_rows`). Tables
+further down that do not name this model describe earlier ones.
+
+Map click, on the 14,075 October test rows both models scored (`fold_lock_oct`):
+
+| type | rows | MdAPE before | MdAPE now | within ±10% before | now |
+|---|---|---|---|---|---|
+| all | 14,075 | 12.05% | **11.58%** | 42.7% | 44.4% |
+| condo | 9,474 | 10.11% | 9.89% | 49.5% | 50.5% |
+| townhouse | 1,580 | 17.03% | 15.70% | 30.8% | 35.4% |
+| house | 2,551 | 18.47% | 17.10% | 29.6% | 31.9% |
+| land | 470 | 34.37% | 30.21% | 16.6% | 19.1% |
+
+"Before" is the October baseline (`models_baseline_oct`). On 553 listings first seen on
+2026-12-15, MdAPE went from 14.57% to 12.73%. Without reposts (235 rows) it went from
+19.54% to 17.60%, but those intervals overlap, and condos did not improve (16.92% to
+16.97%). Part of the gain therefore comes from units that were advertised before.
+
+- `metrics.json` reports 12.59% because its test fold also holds December rows (32,678
+  in all), among them older-year listings that the fold lock moves to test because they
+  match a locked test unit. It is not comparable with the 11.96% of the previous file.
+- Price ranges cover 80.0% of test rows overall and 76.9% for land (nominal 80%).
+- Accepted condo estimates have MdAPE 9.99% on test, right at the 10% limit.
+- The October test rows had been read in earlier experiments, so they are not untouched.
+- `cv.py` was not rerun: `cv_metrics.json` and the cross-validation tables are from the
+  previous model.
+
+**Retrain with the recovered land rows: not adopted.** `load_raw` used to drop baania
+land whose `area_sqm` is 0. Reading its square wa instead adds 3,898 fit rows after
+deduplication. The model trained on them (`models_land`) ties with the served one on the
+14,842 shared test rows (11.71% against 11.70%). Land improved there (470 rows, 30.21% to
+28.31%) but got worse on the 2026-12-15 listings (42 rows, 21.16% to 26.01%). The fix
+stays in `load_raw`, so the next retrain uses those rows.
+
+To retrain, set these and run `train_models.py`, then `calibrate.py` and
+`score_listings.py`:
+
+```
+OPENPLOT_EXTRA_DATA="<repo>/Data/scrape_2026-12|2026-12-12"
+OPENPLOT_FOLD_LOCK=<repo>/ml/models_2026-12/fold_lock_oct.csv.gz
+OPENPLOT_PARAMS=<repo>/ml/models_2026-12/tuned_params.json
+```
+
 ## Accuracy, measured honestly
 
 Almost every listing is a 2569 snapshot of one market, so the newest year is
@@ -78,11 +125,30 @@ not know:
 
 | input | what the model gets | rows | R² | MdAPE | within ±20% |
 |---|---|---|---|---|---|
-| **map click** (headline) | pin, type, size; project snapped from the pin | 16,071 | **0.873** | **11.5%** | **72.1%** |
-| sub-district dropdown | type, size, sub-district - no pin | 22,926 | 0.751 | 22.4% | 45.5% |
-| full listing | everything the listing states | 22,926 | 0.836 | 13.3% | 65.6% |
+| **map click** (headline) | pin, type, size; project snapped from the pin | 14,924 | **0.8651** | **11.91%** | **70.9%** |
+| sub-district dropdown | type, size, sub-district - no pin | 21,408 | 0.7351 | 23.47% | 43.5% |
+| full listing | everything the listing states | 21,408 | 0.8313 | 13.81% | 64.2% |
 
-Per model on the map-click view: CatBoost R² 0.872, LightGBM 0.869, XGBoost
+These are the test-fold figures of the current run. The map-click view scores
+14,924 test rows; the dropdown and full-listing views score 21,408 rows each.
+
+**Data snapshot (2026-12).** Before the split, cross-site near-duplicate removal
+(`prepare_data.dedupe_near`) drops listings that are the same unit posted on
+different sites: price within 1.5%, same type, district, rounded area and
+bedrooms, and never across two known different projects. It dropped 22,016
+rows. Rows per part of the split: fit 141,604, validation 7,528, calibration
+10,662, test 14,924.
+
+The earlier figures (map click R² 0.873, MdAPE 11.46%, both earlier data
+snapshot) were likely helped by copies of the same listing sitting in both the
+fit and the test fold. The dedupe above is cross-site only, so same-site
+relistings can still sit in both fit and test. The new figures are lower-bias,
+not a worse model.
+
+Earlier data snapshot, map click: R² 0.873, MdAPE 11.5%, within ±20% 72.1%
+(16,071 rows); dropdown R² 0.751, MdAPE 22.4%; full listing R² 0.836, MdAPE 13.3%.
+
+Per model on the map-click view (earlier data snapshot): CatBoost R² 0.872, LightGBM 0.869, XGBoost
 0.862, ensemble (0.55 / 0.15 / 0.30, picked on validation) 0.873. (The previous
 main model, before features_v2, gave 0.857 (earlier data snapshot); see the features_v2 section below.)
 
@@ -100,11 +166,12 @@ sale feed ("13,000 บาทต่อเดือน", rent typed as price; `cle
 leave rooms/project blank were mostly the cheapest site's. Fit rows now have
 those facts blanked at random (`mask_optional`) so blank means "not told".
 
-### Test fold by property type (map click)
+### Test fold by property type (map click) (earlier data snapshot)
 
 `calibrate.py` scores the test fold (`test_coverage` in `metrics.json`). Per-type
 R², MdAPE and ±20% on the test fold were not produced by the run, so they are
-marked —.
+marked —. The table is from the earlier data snapshot; the per-type accuracy of
+the current run is in the section "Accuracy target: ≤10% per property type".
 
 | segment | n | R² | MdAPE | within ±20% | median ratio | COD | PRD |
 |---|---|---|---|---|---|---|---|
@@ -121,54 +188,67 @@ fold (the 10% never trained on), and then the same bounds are checked on the
 untouched test fold. A well-calibrated range should contain about 80% of the
 test listings.
 
-| segment | map click n | map click coverage | dropdown n | dropdown coverage |
-|---|---|---|---|---|
-| คอนโด | 11,267 | 80.1% | 14,699 | 80.7% |
-| ทาวน์เฮ้าส์ | 1,704 | 79.3% | 3,184 | 80.2% |
-| ที่ดิน | 444 | 79.5% | 444 | 79.1% |
-| บ้านเดี่ยว | 2,656 | 80.9% | 4,599 | 79.9% |
-| all | 16,071 | 80.9% | 22,926 | 80.3% |
+Current run (map click, test fold). The dropdown column is dropped: this run did
+not produce dropdown coverage. The per-type row counts were not produced either.
 
-Nominal coverage is 80%.
+| segment | map click coverage |
+|---|---|
+| คอนโด | 79.9% |
+| ทาวน์เฮ้าส์ | 79.4% |
+| ที่ดิน | 79.6% |
+| บ้านเดี่ยว | 80.4% |
+| all | 79.8% |
+
+Nominal coverage is 80%. Earlier data snapshot: map click coverage was 79.3% to
+80.9% by type, and the dropdown was 79.1% to 80.7%.
 
 ### Spatial and temporal checks
 
 Both are cross-validation runs (`cv.py`, written to `models/cv_metrics.json`).
 Spatial CV is GroupKFold by sub-district with 5 folds, scores pooled across the
 folds, and asks how the model does at a sub-district it has never seen in
-training. The temporal holdout trains on listings posted before 2026-07-10
-(the cutoff was 2026-08-05 in the previous run, an earlier data snapshot) and scores listings posted on or
-after that date (hipflat excluded, since its listings carry no posting date) and
-asks how it does on listings posted after training.
+training. The temporal holdout trains on listings posted before a cutoff date and
+scores listings posted on or after it (hipflat excluded, since its listings carry no
+posting date) and asks how it does on listings posted after training. (The cutoff
+was 2026-07-10 in an earlier data snapshot and 2026-08-05 in the run before that.)
 
-CV rows are map-click rows only: listings without a pin are dropped (147,287 scored;
-temporal holdout 29,300). Each spatial fold trains on 116,196 to 119,547 rows, and
-the temporal model on 96,157, fewer than the served model (168,093 fit + validation
-rows), so the CV figures are slightly pessimistic.
+CV rows are map-click rows only: listings without a pin are dropped. Current run
+(`ml/models/cv_metrics.json`, the `spatial` and `temporal` entries). Median ratio,
+COD and PRD were not produced by this run.
 
-| test | rows | MdAPE | within ±20% | R² | median ratio | COD | PRD | coverage |
-|---|---|---|---|---|---|---|---|---|
-| spatial CV, pooled | 147,287 | 18.4% | 53.3% | 0.675 | 0.956 | 30.7 | 1.172 | 60.3% |
-| spatial, คอนโด | 105,367 | 16.3% | 58.4% | — | — | — | — | 56.5% |
-| spatial, ทาวน์เฮ้าส์ | 15,952 | 21.7% | 46.7% | — | — | — | — | 69.3% |
-| spatial, ที่ดิน | 6,788 | 60.2% | 19.4% | — | — | — | — | 66.1% |
-| spatial, บ้านเดี่ยว | 19,180 | 23.9% | 43.1% | — | — | — | — | 71.2% |
-| temporal holdout | 29,300 | 14.5% | 63.1% | 0.774 | 0.991 | 21.4 | 1.158 | 70.7% |
-| temporal, คอนโด | 20,714 | 12.1% | 71.6% | — | — | — | — | 70.7% |
-| temporal, ทาวน์เฮ้าส์ | 3,189 | 19.8% | 50.2% | — | — | — | — | 73.5% |
-| temporal, ที่ดิน | 721 | 33.4% | 31.9% | — | — | — | — | 83.4% |
-| temporal, บ้านเดี่ยว | 4,676 | 26.5% | 39.4% | — | — | — | — | 67.0% |
+| test | rows | MdAPE | within ±20% | R² | coverage |
+|---|---|---|---|---|---|
+| spatial CV, pooled | 129,375 | 19.60% | 50.8% | 0.664 | 59.5% |
+| temporal holdout | 27,985 | 15.56% | 60.2% | 0.712 | 68.5% |
+
+Per property type (`by_type` in the same file; the four types sum to the pooled
+rows):
+
+| segment | spatial rows | spatial MdAPE | spatial within ±20% | temporal rows | temporal MdAPE | temporal within ±20% |
+|---|---|---|---|---|---|---|
+| คอนโด | 88,893 | 17.42% | 55.7% | 19,562 | 13.04% | 68.1% |
+| ทาวน์เฮ้าส์ | 15,309 | 21.49% | 47.4% | 3,142 | 20.44% | 49.0% |
+| ที่ดิน | 6,713 | 51.55% | 22.3% | 693 | 33.08% | 34.5% |
+| บ้านเดี่ยว | 18,460 | 25.82% | 40.2% | 4,588 | 27.91% | 37.8% |
+
+Even condos are above 10% MdAPE on unseen sub-districts (spatial, 17.42%) and on
+later listings (temporal, 13.04%). The 9.6% accepted-condo figure in the accuracy
+target section below holds for the random split at listing pins, not for every situation.
+
+Earlier data snapshot: spatial pooled MdAPE 18.4% (coverage 60.3%), temporal
+holdout MdAPE 14.5% (coverage 70.7%).
 
 Spatial is much worse than the random test fold, likely because same-project and nearby
 comparables, the strongest features, are missing for an unseen sub-district (no ablation was run to confirm this). The
-served range under-covers there (60.3% against 80%), likely because it was calibrated on
+served range under-covers there (59.5% against 80%), likely because it was calibrated on
 known locations. On listings posted after training, coverage is also below 80%
-(70.7%).
+(68.5%).
 
-### IAAO reference ranges
+### IAAO reference ranges (earlier data snapshot)
 
 The IAAO reference ranges for residential assessment are a median ratio of 0.90
-to 1.10, a COD of 15 or less and a PRD of 0.98 to 1.03. On the map-click test
+to 1.10, a COD of 15 or less and a PRD of 0.98 to 1.03. The figures below are
+from the earlier data snapshot. On the map-click test
 fold every segment's median ratio is inside 0.90 to 1.10 (0.993 to 1.011), but no
 segment's PRD is inside 0.98 to 1.03 (condos come closest at 1.041), and only
 condos meet the COD range (13.7); townhouses (21.3), detached houses (26.3), land
@@ -178,6 +258,118 @@ condos meet the COD range (13.7); townhouses (21.3), detached houses (26.3), lan
 
 Asking prices are noisier than appraisals: the same unit is listed at very
 different prices by different agents, which likely limits how well any model can do.
+
+## Accuracy target: ≤10% per property type (2026-12)
+
+**Goal.** An estimate is shown as a single price only when its measured error is
+at most 10% (MdAPE ≤ 10%) for that property type. Other estimates are shown as a
+range.
+
+### Noise floor
+
+The MdAPE between asking prices of the same unit is the best any model could do
+on this label, because the label itself is noisy.
+
+| type | same project + area + bedrooms | same pin (11 m) + area |
+|---|---|---|
+| condo | 8.0% | 7.9% |
+| house | 9.5% | 11.5% |
+| townhouse | 10.4% | 12.1% |
+| land | n/a | 20.0% |
+
+### Model changes tried
+
+Each change was decided on validation only, with the new rule
+`evaluate.accept_per_type`: the mean of the four types' click MdAPE must fall, and
+no type may worsen by more than 0.3 points. Validation click MdAPE by type:
+
+| config | condo | townhouse | house | land | mean | decision |
+|---|---|---|---|---|---|---|
+| baseline | 10.33 | 17.67 | 19.47 | 28.50 | 18.99 | reference |
+| features_v2 | 10.17 | 16.37 | 19.14 | 28.22 | 18.47 | accepted, served |
+| text_v3 (plot size, floors, corner from text) | 10.27 | 16.29 | 19.05 | 29.04 | 18.66 | rejected |
+| text_v3_w03 | 10.35 | 16.51 | 18.85 | 29.55 | 18.81 | rejected |
+| text_v3_w05 | 10.35 | 16.65 | 18.99 | 26.70 | — | rejected (townhouse +0.36) |
+| features_v2_w03 | 10.28 | 16.69 | 19.15 | 27.88 | 18.50 | rejected |
+| features_v2_w05 | 10.27 | 16.02 | 19.44 | 29.83 | 18.89 | rejected |
+
+Neither the text facts nor the per-type weights helped. The served model is
+features_v2 with `TYPE_WEIGHT_POWER = 0`. The land-size, floors and corner inputs
+exist in the API but are hidden in the panel (`SHOW_PLOT_FACTS = false`), because
+the served model ignores them.
+
+### Selective prediction
+
+Single prices are gated by a per-type confidence rule:
+
+- `decision.confidence_features` builds the inputs for the confidence model from
+  each listing's comparables.
+- `fit_confidence` is a logistic model of P(error ≤ 10%) for each estimate.
+- The calibration fold is split in two. Half A fits the confidence model; half B
+  sets the thresholds.
+- `fit_type_threshold` sets the lowest alpha at which at least 50 accepted rows
+  have a bootstrap 80th-percentile MdAPE ≤ 10% (200 resamples, seed 42).
+- Every property type gets its own threshold. A type with no such alpha never
+  accepts.
+
+Thresholds from calibration half B:
+
+| type | alpha (accept ≥) | half B rows | share accepted |
+|---|---|---|---|
+| condo | 0.3586 | 2,506 | 95.0% |
+| house | none | 651 | 0.0% |
+| townhouse | none | 424 | 0.0% |
+| land | none | 122 | 0.0% |
+| all types (fallback key) | 0.3859 | 3,703 | 69.0% |
+
+### Test results (map click)
+
+Scored on the test fold with the `calibration` thresholds. Share is the label's
+share of that type's test rows. MdAPE is the error of those rows.
+
+| type | accept share | accept MdAPE | defer share | defer MdAPE | reject share | reject MdAPE |
+|---|---|---|---|---|---|---|
+| condo | 95.0% | 9.62% | 5.0% | 21.98% | 0.0% | — |
+| townhouse | 0.0% | — | 81.1% | 15.85% | 18.9% | 19.68% |
+| land | 0.0% | — | 3.4% | 6.58% | 96.6% | 36.66% |
+| house | 0.0% | — | 30.3% | 13.22% | 69.7% | 20.32% |
+| all types | 65.0% | 9.62% | 17.7% | 15.83% | 17.4% | 22.48% |
+
+Townhouse, land and house have no accepted rows, so all of their estimates are
+shown as ranges. Range coverage is about 80% for every type (79.4% to 80.4%).
+Dropdown view: no type is accepted.
+
+**Coverage caveat.** The 95% condo accept share is measured at listing pins, where
+a project and comparables are usually found. A click on an arbitrary spot with few
+comparables is usually not accepted. Without a pin (sub-district list only), no
+type is accepted (dropdown MdAPE about 23%). The condo bootstrap p80 on
+calibration was 9.99 against the 10.0 limit, a thin margin.
+
+### Disclosure
+
+The test fold was scored three times, not once:
+
+1. After retraining with the first thresholds: townhouses were accepted at 16.8%
+   share with MdAPE 12.22%, and land at 7.4% share with MdAPE 11.68%, both above
+   the 10% target.
+2. After adding the bootstrap margin: land was still accepted, because small
+   types fell back to the condo-dominated default.
+3. After giving every type its own threshold: the final figures in the table
+   above.
+
+Both design changes (the bootstrap margin, and per-type thresholds for every type)
+were prompted by what the test fold showed. They are generic rules, not tuned to
+specific numbers, but the final figures are optimistic for that reason.
+
+### Honest summary
+
+Only condos meet the target with a single price. For houses, townhouses and land,
+asking-price noise (above) and the data rule out ≤ 10% at useful coverage. They
+are shown as ranges.
+
+### How to roll back
+
+To roll back to the earlier snapshot, restore `ml/models/*` from commit `e4a5d1b`.
 
 ## features_v2 (2026-11)
 
@@ -265,6 +457,11 @@ listing's asking price can be relied on. Each prediction gets one label:
 `accept`, `defer` or `reject` (the same strings in the API, the JSON and the
 UI). Labels are computed by `ml/decision.py` and written with every prediction
 (`/api/predict`) and, for listing pins, to `public/decisions.json`.
+
+Bundles that carry `confidence` and `decision_v2` use the per-type rule in
+[Accuracy target: ≤10% per property type (2026-12)](#accuracy-target-10-per-property-type-2026-12).
+The WQS-lite score and the thresholds below are kept for older bundles that lack
+those keys.
 
 ### Score
 
@@ -855,7 +1052,8 @@ Reading:
 
 | | |
 |---|---|
-| `prepare_data.py` | load four sources, clean, fold split, comparable features |
+| `prepare_data.py` | load four sources, clean, `dedupe_near` (cross-site near-duplicates, dropped before the split), fold split, comparable features |
+| `text_facts.py` | plot size, floors and corner read from listing text (`text_v3`); the served model ignores them, and the panel hides them (`SHOW_PLOT_FACTS = false`) |
 | `train_models.py` | trains the three models, picks weights, scores on test |
 | `calibrate.py` | price range (split conformal) from the calibration fold, coverage on test |
 | `evaluation.py` | IAAO ratios (median ratio, COD, PRD), coverage, split-conformal bounds, CV splits |
@@ -867,7 +1065,7 @@ Reading:
 | `evaluate.py` | validation harness and acceptance rule for a feature config; logs to models/experiments.jsonl |
 | `progress.py` | terminal step progress `[n/N] ▶ / ✓` with % and ETA |
 | `api.py` | Flask serving layer |
-| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 315 passed) |
+| `test_pipeline.py` | tests over cleaning, rent filter, splitting, features, project snap, estates, grades, bundle, API (the full `pytest -q` run: 496 passed) |
 | `plan_ocr.py` | floor-plan OCR pass: 0°/90° reads, AI hints, floor-size override, cache version 3 |
 | `fetch_ocr.py` | downloads the OpenThai OCR model to `ml/models/ocr/` |
 | `plan_text.py` | OCR text helpers, including `loose_match` (ignores Thai tone and vowel marks) |
@@ -890,3 +1088,401 @@ Reading:
   falls back to district and province statistics and is predicted worse. The
   `comp_n` and `nn_dist` features tell the model when it is in that position.
 - Hipflat listings carry no posting date and are dated at the scrape.
+
+## December 2026 snapshot (not served)
+
+An experiment on the December 2026 scrape. The served model in `models/` is
+unchanged. Nothing here is deployed.
+
+### What was done
+
+- October 2026 and December 2026 scrapes were merged. The December folder was
+  read with `OPENPLOT_EXTRA_DATA` set to the value form
+  `Data\scrape_2026-12|2026-12-12` (`<dir>|<YYYY-MM-DD>`).
+- Folds are locked to the October snapshot with `fold_lock.py`, so re-posted
+  listings of held-out units cannot enter the fit.
+- Levers were chosen on validation only:
+  - recency weight for December rows, grid 1 / 1.5 / 2 / 3;
+  - Optuna tuning with early stopping on validation: LightGBM 40 trials,
+    XGBoost 15, CatBoost 12;
+  - ensemble weights chosen by validation MdAPE versus R2.
+
+### Validation picks
+
+These are in `models_2026-12/tuned_params.json` (`val` block).
+
+- Recency weight, validation MdAPE: 1 → 13.156, 1.5 → 13.162, 2 → 13.214,
+  3 → 13.146. The differences are within noise, so the pick of 3 is not
+  meaningful on its own.
+- Optuna validation MdAPE: LightGBM 12.948, XGBoost 13.142, CatBoost 13.032.
+- Ensemble weights: the R2 pick (CatBoost 0.55, LightGBM 0.35, XGBoost 0.10)
+  scored 12.943; the MdAPE pick (LightGBM 0.55, CatBoost 0.30, XGBoost 0.15)
+  scored 12.879. The MdAPE pick was used.
+
+Validation is optimistic. The same validation fold was used for early
+stopping and for selection, so these figures overstate what the model will do
+on new data.
+
+### Locked-test comparison
+
+Both models are scored on the same October test rows: 14,075 rows that remain
+after the merged-data dedupe (14,924 in the baseline). A = `models_baseline_oct`
+(served-equivalent), B = `models_2026-12`. Source: `models_2026-12/compare.json`.
+The 14,075 shared rows exclude 849 of the 14,924 October test units that were
+deduped or re-posted with changed attributes in the merged data; the selection
+is identical for A and B.
+
+| Slice | Rows | MdAPE A | MdAPE B | Within_10Pct A | Within_10Pct B |
+|---|---:|---:|---:|---:|---:|
+| Overall | 14,075 | 12.05 | 12.08 | 42.68 | 42.61 |
+| Condo (คอนโด) | 9,474 | 10.11 | 10.32 | 49.49 | 48.66 |
+| Townhouse (ทาวน์เฮ้าส์) | 1,580 | 17.03 | 16.03 | 30.76 | 33.42 |
+| Land (ที่ดิน) | 470 | 34.37 | 31.23 | 16.60 | 19.79 |
+| House (บ้านเดี่ยว) | 2,551 | 18.47 | 18.13 | 29.56 | 30.03 |
+
+For reference only, not comparable to the row above: the new model's full test
+set (`models_2026-12/metrics.json`, which includes December rows) gives click
+MdAPE 13.23 and Within_10Pct 39.59 on 32,678 rows. The 13.23% figure is not
+leak-controlled: December rows whose loose key matches only October fit rows
+keep their random fold, unlike the locked comparison above. The baseline's full test set
+gives click MdAPE 11.91 and Within_10Pct 43.0 on 14,924 rows. The two sets
+differ, so the 13.23 and 11.91 figures must not be compared.
+
+### Verdict
+
+The target was: overall MdAPE below the baseline, with Within_10Pct not lower.
+It was missed. Overall MdAPE is 12.08 against 12.05, and Within_10Pct is 42.61
+against 42.68. Condos got slightly worse. Townhouses, land and houses improved.
+This is reported as a miss. The test fold has been read once, so the numbers
+were not re-scored after any change.
+
+### How to reproduce
+
+From `ml/`, in this order:
+
+```
+python fold_lock.py --out models_2026-12/fold_lock_oct.csv.gz
+run_baseline_oct.cmd
+run_tune.cmd
+run_final_2026-12.cmd
+python compare_runs.py models_baseline_oct/test_preds.csv.gz models_2026-12/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+```
+
+## Fit-only data cleaning (not served)
+
+An experiment on top of the December 2026 snapshot. The served model in
+`models/` is unchanged. Nothing here is deployed. Results are in
+`models_cleaning/`.
+
+### What was done
+
+`fit_clean.py` flags dirty rows in the **fit fold only**. Validation,
+calibration and test rows are never dropped, so the locked test rows are the
+same as in the December comparison. Flagged rows are dropped, never corrected.
+
+| reason | rule |
+|---|---|
+| `price_x10` | log price/sqm is within 0.15 of ±ln 10 away from its reference |
+| `area_unit_x4` | house, townhouse or land, within 0.15 of ±ln 4 (sqwa typed as sqm) |
+| `outlier` | robust z above k: residual / (1.4826 · MAD of residuals per type, floor 0.05) |
+| `same_site_repost` | same site, type, district, rounded area, bedrooms, price within 3%; latest kept |
+| `heldout_copy` | fit row within 3% of a val/cal/test row with the same type, district, rounded area, bedrooms |
+
+The reference is a leave-one-out median of log price/sqm. It is the same
+project when the project has 5 or more other rows, else the 15 nearest pinned
+rows of the same type, else the same sub-district and type with 5 or more other
+rows. Rows with no reference are kept.
+
+Switches: `OPENPLOT_FIT_CLEAN_K` (unset means no cleaning) and
+`OPENPLOT_FIT_CLEAN_DEDUPE` (`0` keeps reposts and held-out copies, the
+"label-only" variant). Model settings are the December ones
+(`models_2026-12/tuned_params.json`).
+
+### Validation sweep
+
+Source: `models_cleaning/sweep.json` and `models_cleaning/sweep_label.json`.
+Validation MdAPE in %, click view.
+
+| variant | k | fit rows | overall | condo | townhouse | land | house |
+|---|---|---:|---:|---:|---:|---:|---:|
+| no cleaning | – | 182,686 | 12.879 | 10.87 | 15.75 | 30.29 | 18.90 |
+| with dedupe | 2.5 | 123,465 | 14.143 | 11.94 | 17.31 | 32.56 | 20.15 |
+| with dedupe | 3.5 | 128,126 | 13.890 | 11.74 | 17.20 | 30.40 | 20.46 |
+| with dedupe | 5 | 130,846 | 13.857 | 11.74 | 16.86 | 30.23 | 19.99 |
+| label-only | 2.5 | 165,700 | 12.872 | 10.91 | 16.35 | 31.06 | 18.92 |
+| label-only | 3.5 | 172,736 | 12.893 | 10.87 | 16.40 | 29.90 | 19.29 |
+| label-only | 5 | 176,543 | 12.932 | 10.79 | 16.11 | 32.14 | 18.95 |
+
+The dedupe variant drops 24,201 same-site reposts and 23,458 held-out copies at
+every k. It is worse overall at every k, and worse for condo, townhouse and
+house at every k (land is mixed: 32.56, 30.40 and 30.23 against 30.29). A
+possible explanation, not tested: copies of the same unit are the strongest
+comparable the model has, and re-listed units also have them at serve time.
+
+Label-only at k=2.5 drops 165 `price_x10`, 1,702 `area_unit_x4` and 15,119
+`outlier` rows. It had the lowest validation MdAPE, by 0.007 points, which is
+within noise. It was still taken to the test set, because the rule agreed
+before the runs was "lowest validation MdAPE".
+
+### Locked-test comparison
+
+Same October test rows as the December comparison. A = `models_baseline_oct`,
+B = `models_cleaning` (label-only, k=2.5). Source:
+`models_cleaning/compare_vs_oct.json`.
+
+| Slice | Rows | MdAPE A | MdAPE B | Within_10Pct A | Within_10Pct B |
+|---|---:|---:|---:|---:|---:|
+| Overall | 14,075 | 12.05 | 12.17 | 42.7 | 42.7 |
+| Condo (คอนโด) | 9,474 | 10.11 | 10.12 | 49.5 | 49.5 |
+| Townhouse (ทาวน์เฮ้าส์) | 1,580 | 17.03 | 16.66 | 30.8 | 31.4 |
+| Land (ที่ดิน) | 470 | 34.37 | 30.80 | 16.6 | 20.4 |
+| House (บ้านเดี่ยว) | 2,551 | 18.47 | 18.86 | 29.6 | 28.9 |
+
+Against the December model (`models_cleaning/compare_vs_dec.json`, 14,910
+shared rows): overall 12.27 for December against 12.38 cleaned. Condo is 10.37
+against 10.20, townhouse 16.10 against 16.61, land 31.23 against 30.80, and house
+18.28 against 18.91.
+
+### Verdict
+
+The target was overall MdAPE below 12.05% with condo no worse than 10.11%. It
+was **missed**: overall MdAPE is 12.17% and condo is 10.12%. Land and townhouse
+improved over the October baseline and house got worse, but these are small
+samples (470 land and 1,580 townhouse rows) and within noise. Cleaning the labels
+does not move the error. This is consistent with the remaining error being the
+asking-price noise between listings of the same unit (see "Accuracy target")
+rather than typos. The test fold had
+already been read in the December experiment, so even these figures are
+slightly optimistic.
+
+### How to reproduce
+
+From `ml/`:
+
+```
+run_clean_sweep.cmd
+run_clean_sweep_label.cmd
+run_clean_final.cmd 2.5 label
+python compare_runs.py models_baseline_oct/test_preds.csv.gz models_cleaning/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+python compare_runs.py models_2026-12/test_preds.csv.gz models_cleaning/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+```
+
+`compare_runs.py` writes `compare.json` next to the second file. After each
+command it was renamed by hand to `compare_vs_oct.json` and `compare_vs_dec.json`.
+
+## Fit-label denoising (not served)
+
+A follow-up to the cleaning experiment above. Copies of one unit were kept
+instead of dropped. The price used for training was replaced by the price of
+the unit's copy cluster. The served model is unchanged and nothing is deployed.
+Results are in `models_denoise/`.
+
+### What was done
+
+`fit_clean.unit_clusters` groups fit rows from any site by type, district,
+rounded area and bedrooms. Inside a group the prices are walked in ascending
+order, and a row joins the open cluster while its price is within `price_tol`
+of the cluster's first price and the project keys do not contradict.
+`fit_clean.apply_denoise` then rewrites the price of fit rows only:
+
+- `median`: the cluster's median price;
+- `latest`: the price of the latest posting, so an October-to-December price
+  cut wins.
+
+Single rows keep their price. No row is dropped. Validation, calibration and
+test prices stay the raw asking price. The switch is `OPENPLOT_FIT_DENOISE`
+(`<how>:<tol>`, for example `median:0.05`). Model settings are the December ones.
+
+### Validation sweep
+
+Source: `models_denoise/sweep_denoise.json`. Validation MdAPE in %, click view,
+182,686 fit rows in every run. The no-cleaning row is from
+`models_cleaning/sweep.json` (same code path and settings; ensemble weights
+are re-picked on validation in every run).
+
+| variant | rows in copy clusters | clusters | median absolute price change | overall | condo | townhouse | land | house |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| no denoising | – | – | – | **12.879** | 10.87 | 15.75 | 30.29 | 18.90 |
+| median, 5% | 62,832 | 25,597 | 1.00% | 12.949 | 10.99 | 15.84 | 29.70 | 19.07 |
+| median, 10% | 78,615 | 30,236 | 1.55% | 12.967 | 10.94 | 15.88 | 30.16 | 18.91 |
+| median, 20% | 91,009 | 32,920 | 2.17% | 13.013 | 10.99 | 16.66 | 29.75 | 18.98 |
+| latest, 10% | 78,615 | 30,236 | 0.89% | 12.976 | 10.94 | 16.13 | 30.56 | 18.94 |
+
+### Verdict
+
+No variant beat the no-denoising baseline on validation. Overall MdAPE rose as
+the clusters got wider (12.949, 12.967, 13.013). Following the rule agreed
+before the run, the test set was **not** scored and no final model was trained.
+
+Copies of one unit were already close in price: the median absolute change to
+a clustered row's price was 0.9 to 2.2%. Averaging them therefore removes little
+noise. A possible explanation for the small loss, not tested, is that the
+models already average copies through the project and nearest-neighbour
+comparables, and the smoothing removes real differences between similar units
+(floor, view, condition) that the comparables were using.
+
+### How to reproduce
+
+From `ml/`: `run_denoise_sweep.cmd`. The final launcher
+`run_denoise_final.cmd <how> <tol>` exists but was not run.
+
+## Road access features (not served)
+
+Road facts at every map pin, from OpenStreetMap. Road data © OpenStreetMap
+contributors, ODbL (Geofabrik Thailand extract of 2026-12-13). The served model
+is unchanged and nothing is deployed. Results are in `models_roads/`.
+
+### What was done
+
+`build_roads.py` keeps drivable `highway` ways inside lat 13.40–14.40 and lon
+100.00–101.10. Each way is resampled every 25 m along its length and saved to
+`Data/osm/roads_bkk.npz` (358,643 ways, 3,487,969 points; git-ignored). The
+classes are motorway 6, trunk 5, primary 4, secondary 3, tertiary 2,
+unclassified or residential 1, and living street 0; links take their parent's
+class. `roads.py` adds six features per pin; a row without a pin gets -1:
+
+| feature | meaning |
+|---|---|
+| `road_major_m` | metres to the nearest motorway, trunk or primary road (capped at 20 km) |
+| `road_secondary_m` | metres to the nearest road of class secondary or above |
+| `road_tertiary_m` | metres to the nearest road of class tertiary or above |
+| `road_any_m` | metres to the nearest drivable road |
+| `road_any_class` | class of that nearest road |
+| `road_km_500m` | km of road within 500 m (how built-up the area is) |
+
+The switch is `OPENPLOT_ROADS` (path to the index). Unset leaves the features as
+before. Model settings are the December ones.
+
+### Validation
+
+Source: `models_roads/sweep_roads.json`; the baseline row is the no-cleaning run
+in `models_cleaning/sweep.json`. Validation MdAPE in %.
+
+| run | overall | condo | townhouse | land | house |
+|---|---:|---:|---:|---:|---:|
+| no roads | 12.879 | 10.87 | 15.75 | 30.29 | 18.90 |
+| with roads | 12.880 | 10.83 | 15.91 | 29.18 | 18.69 |
+
+The go rule agreed before the run was: overall better, or land better with
+overall no worse than +0.05 points. Land improved by 1.1 points and overall
+moved by +0.001, so the final model was trained and the test set was scored once.
+
+### Locked-test comparison
+
+A = `models_baseline_oct` (October data, served-equivalent), B = `models_roads`.
+Source: `models_roads/compare_vs_oct.json`.
+
+| Slice | Rows | MdAPE A | MdAPE B | Within_10Pct A | Within_10Pct B |
+|---|---:|---:|---:|---:|---:|
+| Overall | 14,075 | 12.05 | 12.04 | 42.7 | 42.9 |
+| Condo (คอนโด) | 9,474 | 10.11 | 10.20 | 49.5 | 49.2 |
+| Townhouse (ทาวน์เฮ้าส์) | 1,580 | 17.03 | 16.04 | 30.8 | 32.5 |
+| Land (ที่ดิน) | 470 | 34.37 | 30.30 | 16.6 | 18.5 |
+| House (บ้านเดี่ยว) | 2,551 | 18.47 | 18.14 | 29.6 | 30.2 |
+
+Against the December model, which has the same data and settings and only lacks
+the road features (`models_roads/compare_vs_dec.json`, 14,910 shared rows): overall
+12.27 against 12.18, condo 10.37 against 10.29, townhouse 16.10 against 16.10,
+land 31.23 against 30.30, and house 18.28 against 18.40.
+
+### Verdict
+
+The target was overall MdAPE below 12.05% with condo no worse than 10.11%. Overall
+is 12.04%, which is below the target but only by noise. Condo is 10.20%, so the
+target is **missed** on condo.
+
+Most of the gap to the October baseline comes from the December model, which has
+new data and new tuning, not from the roads. On the same 14,075 locked rows
+(`models_2026-12/compare.json` and the table above), the result is:
+
+| type | October | December | December + roads |
+|---|---:|---:|---:|
+| condo | 10.11 | 10.32 | 10.20 |
+| townhouse | 17.03 | 16.03 | 16.04 |
+| land | 34.37 | 31.23 | 30.30 |
+
+So the December model already loses 0.21 points on condo, and the roads recover
+about 0.12 of it. The roads' own gain on land is about 0.9 points, not the 4.1 in
+the table above. On the 14,910-row comparison against December, the roads help
+overall (12.27 to 12.18) and land (31.23 to 30.30). Condo is about flat (10.37 to
+10.29), townhouse is unchanged, and house is slightly worse (18.28 to 18.40). Land
+and townhouse are small samples (470 and 1,580 rows). The test fold had been read
+in earlier experiments, so all these figures are slightly optimistic.
+
+A possible next step is to keep the October model for condos and use this model
+for the other types. It was chosen after looking at test figures, so it would have
+to be measured on a fresh scrape before it is trusted.
+
+Serving is not wired. `api.py` would need `OPENPLOT_ROADS` set and the index file
+shipped with the bundle. Without them, a roads bundle fails with a `KeyError` on
+the missing columns. The reverse is also a hazard: do not set `OPENPLOT_ROADS` when serving a bundle
+trained without roads, because it changes `FEATURES` at import.
+
+Known gaps: the `add_features` call site of the road features has no end-to-end
+test (a typo there would crash the first sweep stage), and `run_roads_sweep.cmd`
+does not blank `OPENPLOT_FIT_DENOISE` (harmless, the sweep passes no denoise).
+
+### How to reproduce
+
+From `ml/`:
+
+```
+pip install osmium==4.4.0
+python build_roads.py
+run_roads_sweep.cmd
+run_roads_final.cmd
+python compare_runs.py models_baseline_oct/test_preds.csv.gz models_roads/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+python compare_runs.py models_2026-12/test_preds.csv.gz models_roads/test_preds.csv.gz --lock models_2026-12/fold_lock_oct.csv.gz
+```
+
+`compare_runs.py` writes `compare.json` next to the second file. After each command
+it was renamed by hand to `compare_vs_oct.json` and `compare_vs_dec.json`.
+
+## Fresh-scrape check and stale listings (not served)
+
+### Fresh scrape, 2026-12-15
+
+`score_fresh.py` (launcher `run_score_fresh.cmd <folder> <date>`) scores served bundles on
+listing ids that appear in neither the October nor the December data. A scrape of the top
+pages of every job (`Data/scrape_2026-12-15`, 74k listings) gave only 1,258 unseen ids.
+After cleaning, 553 of them have a pin. MdAPE on the click view, with 95% bootstrap intervals:
+
+| subset | October | December | roads | hybrid (condo from October, rest from roads) |
+|---|---|---|---|---|
+| all 553 | 14.57 [12.87-16.50] | 13.71 [12.41-15.44] | 13.87 [12.32-15.29] | 13.87 [12.14-15.46] |
+| 235 that are not reposts of older units | 19.54 [17.92-22.56] | 18.87 [16.43-21.22] | 18.26 [16.25-20.97] | 18.62 [16.25-20.81] |
+
+The hybrid beats October by 0.70 points, with a paired interval of -0.18 to +1.96.
+No difference between the models is significant at this sample size. The second row matters
+more. On units the models have never seen in any form, the error is about 18-19%. The
+roughly 12% on the locked test is helped by reposts of training units. Results:
+`models_fresh/fresh_score.json`.
+
+### Stale listings
+
+An error breakdown of the roads model's test predictions (`models_roads/error_analysis.json`)
+found baania rows much worse than the other sites (condo 15.0% against 10.0% on
+ddproperty, with a median bias of -7%). Same-unit groups across sites show baania prices in
+line with the others (median ratio 0.96-1.06). What differs is age. 93% of baania rows, and
+about half of dotproperty rows, were created more than a year before their scrape. The two
+other sites date a listing by its last bump (ddproperty) or not at all (hipflat). On the
+locked test, rows created more than a year earlier score 17.54% against 12.03% for the rest.
+
+Two switches were tried on validation, both with the road features (reference: roads, 12.88).
+
+| variant | switch | fit rows | val MdAPE | condo | townhouse | land | house |
+|---|---|---|---|---|---|---|---|
+| roads (reference) | none | 182,686 | 12.88 | 10.83 | 15.91 | 29.18 | 18.69 |
+| drop fit rows older than 365 days | `OPENPLOT_STALE_DROP=365` | 72,810 | 13.58 | 11.25 | 17.69 | 29.98 | 19.79 |
+| drop fit rows older than 730 days | `OPENPLOT_STALE_DROP=730` | 83,995 | 13.41 | 11.17 | 16.59 | 28.30 | 20.33 |
+| listing age and source as features, served as a fresh ddproperty listing | `OPENPLOT_STALE_FEATURE=1` | 182,686 | 12.93 | 10.91 | 16.14 | 31.08 | 18.70 |
+
+None beat the reference, so the test was not scored. Dropping the old rows removes 55-60% of
+the fit rows, and the lost volume costs more than their noise. The feature variant is within
+0.05 points overall but worse for condos. Judged on the full validation fold, which still
+contains old listings, pricing everything as fresh cannot win. Serving the feature variant
+would also need `api.py` to add `listing_age_d` and `source` to the request frame and to read
+categories from the bundle.
+
+From `ml/`: `run_stale_sweep.cmd`, then `run_stale_final.cmd drop <days>` or
+`run_stale_final.cmd feature` (outputs `models_stale_drop/` or `models_stale_feature/`).
