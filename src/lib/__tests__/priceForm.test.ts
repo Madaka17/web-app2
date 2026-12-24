@@ -6,6 +6,8 @@ import {
   askingGap,
   gapApplies,
   isInCoverage,
+  CLEARED_FACTS,
+  hasSize,
   targetPatch,
   toPayload,
   type PriceTarget,
@@ -104,9 +106,20 @@ describe("targetPatch", () => {
     expect(patch.area).toBe(120);
   });
 
-  it("listing with null area does not set area", () => {
+  it("listing with null area clears the size of the pin picked before it", () => {
     const patch = targetPatch({ lat: 13.75, lng: 100.5, source: "listing", point: listing({ area: null }) });
-    expect(patch).not.toHaveProperty("area");
+    const form = { ...DEFAULT_FORM, area: 259, ...patch };
+    expect(form.area).toBeUndefined();
+    expect(hasSize(form)).toBe(false);
+    expect(hasSize({ ...form, area: 120 })).toBe(true);
+  });
+
+  it("clearing a pin's facts keeps the type and the place", () => {
+    const picked = { ...DEFAULT_FORM, propertyType: "house" as const, area: 259, bedrooms: 4, bathrooms: 5, buildingAge: 9 };
+    const form = { ...picked, ...CLEARED_FACTS };
+    expect(form.propertyType).toBe("house");
+    expect(form.subdistrictId).toBe(DEFAULT_SUBDISTRICT_ID);
+    expect([form.area, form.bedrooms, form.bathrooms, form.buildingAge]).toEqual([undefined, undefined, undefined, undefined]);
   });
 
   it("other group listing sets no propertyType but still sets area", () => {

@@ -34,7 +34,7 @@ function Num({ label, value, onChange, step = 0.1, min = 0, max }) {
       <input
         type="number" inputMode="decimal" step={step} min={min} max={max}
         value={Number.isFinite(value) ? value : ''}
-        onChange={(e) => onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+        onChange={(e) => onChange(Math.max(0, Number(e.target.value)))}
         className="input mt-1 py-2 text-sm"
       />
     </label>
@@ -209,8 +209,8 @@ export default function BuildCostPage() {
                             {ROOM_TYPES.map((rt) => <option key={rt} value={rt}>{t(`rt_${rt}`)}</option>)}
                           </select>
                         </td>
-                        <td className="w-24 py-1.5 pr-2"><input aria-label={t('bcWidth')} type="number" step="0.1" min="0" className="input py-1.5 text-sm" value={r.width_m} onChange={(e) => patchRoom(i, { width_m: Number(e.target.value) })} /></td>
-                        <td className="w-24 py-1.5 pr-2"><input aria-label={t('bcLength')} type="number" step="0.1" min="0" className="input py-1.5 text-sm" value={r.length_m} onChange={(e) => patchRoom(i, { length_m: Number(e.target.value) })} /></td>
+                        <td className="w-24 py-1.5 pr-2"><input aria-label={t('bcWidth')} type="number" step="0.1" min="0" className="input py-1.5 text-sm" value={r.width_m} onChange={(e) => patchRoom(i, { width_m: Math.max(0, Number(e.target.value)) })} /></td>
+                        <td className="w-24 py-1.5 pr-2"><input aria-label={t('bcLength')} type="number" step="0.1" min="0" className="input py-1.5 text-sm" value={r.length_m} onChange={(e) => patchRoom(i, { length_m: Math.max(0, Number(e.target.value)) })} /></td>
                         <td className="py-1.5 pr-2 text-right tabular-nums">{baht((r.width_m || 0) * (r.length_m || 0))}</td>
                         <td className="py-1.5 text-right">
                           <button type="button" aria-label={t('bcRemove')} disabled={plan.rooms.length === 1} onClick={() => patchPlan({ rooms: plan.rooms.filter((_, j) => j !== i) })} className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-2 hover:text-primary disabled:opacity-30">

@@ -131,16 +131,18 @@ function groupOf(rawType: string): TypeGroup {
 }
 
 export function normalizeListing(raw: RawListing, decisions: Record<string, DecisionLabel> = {}): MapListing {
-  const area = raw.area_sqm || (raw.land_sqwa ? raw.land_sqwa * SQM_PER_SQWA : null);
+  const group = groupOf(raw.property_type);
+  // Only for land is the plot size the area the model prices (ml/prepare_data.load_raw).
+  const plot = group === "land" && raw.land_sqwa ? raw.land_sqwa * SQM_PER_SQWA : null;
   return {
     kind: "listing",
     id: raw.listing_id,
     url: raw.url,
     title: raw.title,
     rawType: raw.property_type,
-    group: groupOf(raw.property_type),
+    group,
     price: raw.price_thb,
-    area,
+    area: raw.area_sqm || plot,
     bedrooms: raw.bedrooms,
     bathrooms: raw.bathrooms,
     subdistrict: raw.sub_district ?? "",
@@ -216,9 +218,9 @@ export function pinColor(p: MapPoint, colorBy: ColorBy = "type"): string {
   return PROJECT_LEGEND.find(([k]) => k === p.projectKind)?.[1] ?? PROJECT_LEGEND[0][1];
 }
 
-/** Parses a filter bound. Blank or non-numeric text means "no bound". */
+/** Parses a filter bound; thousands separators are allowed. Blank or non-numeric text means "no bound". */
 function parseBound(text: string): number | null {
-  const t = text.trim();
+  const t = text.replace(/[,\s]/g, "");
   if (t === "") return null;
   const n = Number(t);
   return Number.isFinite(n) ? n : null;

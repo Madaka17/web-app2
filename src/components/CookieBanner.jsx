@@ -42,7 +42,7 @@ export default function CookieBanner() {
           <div className="absolute inset-0 bg-ink-primary/45 backdrop-blur-sm" aria-hidden="true" onClick={() => setDetails(false)} />
           <div role="dialog" aria-modal="true" aria-label={t('cookiePolicy')} className="relative w-full max-w-md rounded-2xl bg-white p-5">
             <h3 className="font-display text-lg font-bold">{t('cookiePolicy')}</h3>
-            <p className="mt-2 text-sm leading-relaxed text-ink-secondary">This sample site keeps your cookie choice and language in this browser only. It does not send them anywhere.</p>
+            <p className="mt-2 text-sm leading-relaxed text-ink-secondary">This site keeps your cookie choice and language in this browser only. It does not send them anywhere.</p>
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={() => choose('reject')} className="btn-secondary btn-sm btn-pill">{t('reject')}</button>
               <button type="button" onClick={() => choose('accept')} className="btn-primary btn-sm btn-pill">{t('accept')}</button>

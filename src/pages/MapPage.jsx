@@ -2,7 +2,7 @@ import { Suspense, forwardRef, lazy, useEffect, useMemo, useRef, useState } from
 import { useSearchParams } from 'react-router-dom';
 import {
   Banknote, Box, ChevronDown, ChevronUp, Coins, Filter, Layers, ListChecks, LocateFixed,
-  LogOut, MapPin, Minus, Plus, Search, TrendingUp,
+  MapPin, Minus, Plus, Search, TrendingUp,
 } from 'lucide-react';
 import { BRAND, useLang, usePageMeta } from '../i18n.jsx';
 import Header from '../components/Header.jsx';
@@ -12,6 +12,7 @@ import MapCanvas from '../components/MapCanvas.jsx';
 import { FilterPanel, LayerPanel, legendLabelKey } from '../components/MapPanels.jsx';
 import PricePanel from '../components/PricePanel.jsx';
 import { PLACE_LABELS } from '../data.js';
+import { DEFAULT_CENTER } from '../lib/baseLayers';
 import { DECISION_LEGEND, EMPTY_FILTER, LISTING_LEGEND, UNSCORED_COLOR, applyFilter, findPoint, loadListings, summarize } from '../lib/mapData';
 
 const DECISION_LABEL_KEY = { accept: 'decisionAccept', defer: 'decisionDefer', reject: 'decisionReject' };
@@ -23,6 +24,7 @@ const Load3dFailed = forwardRef(function Load3dFailed({ onUnsupported }, _ref) {
   useEffect(() => { onUnsupported(); }, [onUnsupported]);
   return null;
 });
+const NOTICE_MS = 6000;
 const COLOR_BY_OPTIONS = [['type', 'colorByType'], ['decision', 'colorByDecision']];
 
 function StatCard({ icon: Icon, bigIcon: BigIcon, title, value, unit, tint, iconBg, iconColor, minW }) {
@@ -85,11 +87,11 @@ export default function MapPage() {
   const [panel, setPanel] = useState(null);
   const [baseMap, setBaseMap] = useState('hybrid');
   const [measuring, setMeasuring] = useState(false);
-  const [cityPlan, setCityPlan] = useState(false);
-  const [selecting, setSelecting] = useState(false);
   const [query, setQuery] = useState('');
   const [listings, setListings] = useState(null);
   const [loadError, setLoadError] = useState(false);
+  // i18n key of a short message under the search bar.
+  const [notice, setNotice] = useState(null);
   const [filter, setFilter] = useState(EMPTY_FILTER);
   const [target, setTarget] = useState(null);
   const [view3d, setView3d] = useState(() => params.get('view') === '3d');
@@ -100,7 +102,7 @@ export default function MapPage() {
     () => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(min-width:1024px)').matches,
   );
 
-  usePageMeta(BRAND, 'สำรวจประกาศซื้อขายและขายฝากที่ดินบนแผนที่ (ตัวอย่าง)');
+  usePageMeta(BRAND, 'สำรวจประกาศขายบ้าน คอนโด และที่ดิน พร้อมราคาประมาณ บนแผนที่กรุงเทพฯ และปริมณฑล');
 
   // The listing data loads once. The map keeps working without it; it just shows no pins.
   useEffect(() => {
@@ -126,6 +128,12 @@ export default function MapPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
   // Listing pins after filtering.
   const points = useMemo(() => applyFilter(listings ?? [], filter), [listings, filter]);
   const summary = useMemo(() => summarize(points), [points]);
@@ -148,16 +156,11 @@ export default function MapPage() {
     setView(false);
     setUnsupported3d(true);
   };
-  // The 3D view has no measuring or city plan, so turning either on returns to 2D.
+  // The 3D view has no measuring, so turning it on returns to 2D.
   const setMeasuringView = (on) => {
     setMeasuring(on);
     if (on && view3d) setView(false);
   };
-  const setCityPlanView = (on) => {
-    setCityPlan(on);
-    if (on && view3d) setView(false);
-  };
-
   const onPick = (lat, lng, live = false) => {
     setTarget({ lat, lng, source: 'map', live });
     setPanelOpen(true);
@@ -171,6 +174,7 @@ export default function MapPage() {
     event.preventDefault();
     const q = query.trim();
     if (!q) return;
+    setNotice(null);
     const place = PLACE_LABELS.find((p) => p.text.toLowerCase().includes(q.toLowerCase()) || p.sub.includes(q));
     if (place) {
       canvas.current?.flyTo([place.lat, place.lng], 13);
@@ -178,6 +182,13 @@ export default function MapPage() {
     }
     const found = findPoint(points, q);
     if (found) canvas.current?.flyTo([found.lat, found.lng], 15);
+    else setNotice('searchNotFound');
+  };
+
+  // Google's keyless link; it opens at the picked point, or at the middle of the map.
+  const openStreetView = () => {
+    const { lat, lng } = target ?? viewRef.current ?? DEFAULT_CENTER;
+    window.open(`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}`, '_blank', 'noopener,noreferrer');
   };
 
   const ready = listings !== null;
@@ -216,7 +227,7 @@ export default function MapPage() {
                 <MapCanvas3D ref={canvas} viewRef={viewRef} points={points} baseMap={baseMap} focus={linked} target={target} prediction={prediction} onPick={onPick} onSelectPoint={onSelectPoint} onUnsupported={onUnsupported3d} colorBy={colorBy} />
               </Suspense>
             ) : (
-              <MapCanvas ref={canvas} viewRef={viewRef} points={points} baseMap={baseMap} cityPlan={cityPlan} measuring={measuring} focus={linked} target={target} onPick={onPick} onSelectPoint={onSelectPoint} colorBy={colorBy} />
+              <MapCanvas ref={canvas} viewRef={viewRef} points={points} baseMap={baseMap} measuring={measuring} focus={linked} target={target} onPick={onPick} onSelectPoint={onSelectPoint} colorBy={colorBy} />
             )}
             {view3d && (
               <p role="note" className="pointer-events-none absolute left-2.5 top-[7.5rem] z-[1000] max-w-[min(60vw,22rem)] rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-ink-primary shadow-md">{t('map3dLegend')}</p>
@@ -234,14 +245,6 @@ export default function MapPage() {
                     </button>
                   </form>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5 lg:gap-1">
-                  <div className="relative shrink-0">
-                    <button type="button" aria-label={t('createAsset')} aria-pressed={selecting} onClick={() => setSelecting((v) => !v)} className="relative flex h-12 w-[190px] shrink-0 items-center justify-center gap-1.5 rounded-full border-4 border-transparent bg-red-600 px-2.5 text-white shadow-md backdrop-blur transition-all max-md:h-12 max-md:w-[10.5rem] max-md:gap-1 max-md:border-[3px] max-md:px-2 sm:gap-2 sm:px-3 md:max-lg:h-12 md:max-lg:w-[10.75rem] md:max-lg:gap-1 md:max-lg:border-[3px] md:max-lg:px-2 lg:h-12 lg:w-[11.25rem] lg:gap-1 lg:border-[3px] lg:px-2 xl:h-12 xl:w-[190px] xl:gap-1.5 xl:border-4 xl:px-2.5">
-                      <Plus strokeWidth={2.75} className="shrink-0 max-md:h-6 max-md:w-6 md:max-lg:h-6 md:max-lg:w-6 lg:h-5 lg:w-5 xl:h-[26px] xl:w-[26px]" aria-hidden="true" />
-                      <span className="whitespace-normal text-center text-[14px] font-bold leading-tight max-md:text-[14px] sm:whitespace-nowrap sm:text-[15px] md:max-lg:text-[14px] lg:text-[14px] xl:text-[15px]">{t('createAsset')}</span>
-                    </button>
-                  </div>
-                </div>
               </div>
               {loadError && (
                 <p role="alert" className="pointer-events-auto rounded-lg border border-[#DC2626]/30 bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#DC2626] shadow-md">{t('dataLoadError')}</p>
@@ -249,13 +252,8 @@ export default function MapPage() {
               {unsupported3d && (
                 <p role="alert" className="pointer-events-auto rounded-lg border border-[#DC2626]/30 bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#DC2626] shadow-md">{t('webglUnsupported')}</p>
               )}
-              {selecting && (
-                <div className="pointer-events-auto flex w-full max-w-[520px] items-center gap-2 rounded-xl border border-line bg-white/95 p-3 shadow-md">
-                  <button type="button" onClick={() => setSelecting(false)} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-2 text-xs font-semibold text-ink-primary hover:bg-surface-2">
-                    <LogOut size={14} /> {t('exitSelect')}
-                  </button>
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate rounded-lg border border-line px-3 py-2 text-xs text-ink-muted"><Layers size={14} className="shrink-0" /> <span className="truncate">{t('selectHint')}</span></span>
-                </div>
+              {notice && (
+                <p role="status" className="pointer-events-auto rounded-lg border border-line bg-white/95 px-3 py-1.5 text-xs font-semibold text-ink-primary shadow-md">{t(notice)}</p>
               )}
             </div>
 
@@ -268,7 +266,7 @@ export default function MapPage() {
                   <RoundButton label={t('priceEstimate')} active={panelOpen} onClick={() => setPanelOpen((v) => !v)}><TrendingUp size={16} /></RoundButton>
                 </div>
                 {panel === 'layer' && (
-                  <LayerPanel baseMap={baseMap} setBaseMap={setBaseMap} measuring={measuring} setMeasuring={setMeasuringView} cityPlan={cityPlan} setCityPlan={setCityPlanView} onClose={() => setPanel(null)} />
+                  <LayerPanel baseMap={baseMap} setBaseMap={setBaseMap} measuring={measuring} setMeasuring={setMeasuringView} onClose={() => setPanel(null)} />
                 )}
                 {panel === 'filters' && <FilterPanel value={filter} onClose={() => setPanel(null)} onApply={(next) => { setFilter(next); setPanel(null); }} />}
               </div>
@@ -289,10 +287,10 @@ export default function MapPage() {
 
             <div className="pointer-events-none absolute bottom-[calc(8.75rem+env(safe-area-inset-bottom,0px))] right-3 flex flex-col items-end gap-2 transition-[bottom] duration-300 ease-out sm:right-4 md:bottom-[calc(7.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6" style={{ zIndex: 1000 }}>
               <div className="pointer-events-auto flex flex-col items-end gap-2">
-                <button type="button" aria-label="My location" onClick={() => canvas.current?.locate()} className={ROUND_PLAIN}><LocateFixed size={18} className="text-blue-600" /></button>
-                <div role="button" tabIndex={0} onClick={() => setAlert({ type: 'dev' })} onKeyDown={(e) => { if (e.key === 'Enter') setAlert({ type: 'dev' }); }} className="group relative flex h-10 w-10 cursor-grab select-none items-center justify-center rounded-full bg-white shadow-md ring-1 ring-black/[0.06] transition-all hover:scale-105 hover:bg-surface-soft" title="Street view" aria-label="Street view">
+                <button type="button" aria-label="My location" onClick={() => canvas.current?.locate(() => setNotice('locationFailed'))} className={ROUND_PLAIN}><LocateFixed size={18} className="text-blue-600" /></button>
+                <button type="button" onClick={openStreetView} className={ROUND_PLAIN} title="Street view" aria-label="Street view">
                   <svg width="20" height="20" viewBox="0 0 28 28" className="pointer-events-none"><circle cx="14" cy="7" r="3" fill="#FBBC04" /><path d="M14 11v8m0 0-4 6m4-6 4 6M8 14h12" stroke="#FBBC04" strokeWidth="2.5" strokeLinecap="round" fill="none" /></svg>
-                </div>
+                </button>
                 <button type="button" aria-label="Zoom in" onClick={() => canvas.current?.zoomIn()} className={ROUND_PLAIN}><Plus size={17} /></button>
                 <button type="button" aria-label="Zoom out" onClick={() => canvas.current?.zoomOut()} className={ROUND_PLAIN}><Minus size={17} /></button>
               </div>

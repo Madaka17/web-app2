@@ -303,6 +303,35 @@ def test_jobs_site_wide_cap_and_errors():
     assert jobs.get("nope") is None
 
 
+def test_jobs_read_that_never_reached_the_ai_is_free():
+    for code in ("config", "bad_image"):
+        jobs = PlanJobs(reader=lambda image, mime, code=code: (_ for _ in ()).throw(PlanError(code)), cache_file=None)
+        for i in range(pr.PER_IP_PER_DAY + 2):
+            assert wait(jobs, jobs.submit(b"img-%d" % i, "image/png", "1.1.1.1")["job_id"])["code"] == code
+        assert set(jobs._per_day.values()) == {0}
+
+
+def test_jobs_failed_ai_call_still_counts():
+    # The call may have been billed, so it stays under the caps.
+    jobs = PlanJobs(reader=lambda image, mime: (_ for _ in ()).throw(PlanError("timeout")), cache_file=None)
+    for i in range(pr.PER_IP_PER_DAY):
+        wait(jobs, jobs.submit(b"img-%d" % i, "image/png", "1.1.1.1")["job_id"])
+    raises("limit_ip", jobs.submit, b"img-new", "image/png", "1.1.1.1")
+
+
+def test_jobs_daily_total_survives_restart():
+    cache_file = _tmpdir() / "plan_reads.json"
+    day = [1_800_000_000.0]
+    make = lambda: PlanJobs(reader=_counting_reader([]), cache_file=cache_file, now=lambda: day[0])
+    first = make()
+    wait(first, first.submit(b"a", "image/png", "1.1.1.1")["job_id"])
+    with mock.patch.object(pr, "PER_DAY", 1):
+        raises("limit_day", make().submit, b"b", "image/png", "2.2.2.2")
+        assert "1.1.1.1" not in "".join(f.read_text() for f in cache_file.parent.iterdir())
+        day[0] += 86400  # a new day starts at zero
+        assert make().submit(b"c", "image/png", "2.2.2.2")["job_id"]
+
+
 def _ok_read():
     """A read that had OCR (sources.ocr == "ok"), so the cache keeps it."""
     return {**clean(GOOD), "sources": {"floor_sizes": "ai", "ocr_lines": 0, "floor_override": [], "ocr": "ok"}}
@@ -1109,9 +1138,8 @@ def test_jobs_cache_does_not_serve_ocr_on_reads_when_off(monkeypatch, tmp_path):
     monkeypatch.setenv("PLAN_OCR_HINTS", "0")
     second = PlanJobs(reader=_counting_reader(calls), cache_file=cache_file)
     submitted = second.submit(b"plan", "image/png", "1.1.1.1")
-    assert submitted["status"] == "pending"  # a miss: the OCR-on entry is not reused
     assert wait(second, submitted["job_id"])["status"] == "done"
-    assert len(calls) == 2
+    assert len(calls) == 2  # a miss: the OCR-on entry is not reused
 
 
 # --- dimension lines in the OCR path (plan_dims) ---

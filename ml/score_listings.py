@@ -37,8 +37,10 @@ def body_for(row: dict) -> dict | None:
     if property_type is None:
         return None
 
-    # 0 means "not stated", the same as null.
-    area = row.get("area_sqm") or (row.get("land_sqwa") or 0) * SQM_PER_SQWA
+    # 0 means "not stated", the same as null. Only for land is the plot size the area.
+    area = row.get("area_sqm")
+    if not area and property_type == "land":
+        area = (row.get("land_sqwa") or 0) * SQM_PER_SQWA
     if not area:
         return None
 

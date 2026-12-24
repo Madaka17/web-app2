@@ -130,6 +130,8 @@ PER_IP_PER_DAY = 5
 PER_DAY = 200  # about $4 at ~$0.02 a read, under the account's $5 budget
 MAX_PENDING = 10
 CACHE_SIZE = 200
+# Errors read_plan raises before the AI is called, so nothing was billed: the read is not counted.
+FREE_ERRORS = {"config", "bad_image"}
 # Bump CACHE_VERSION whenever PROMPT, clean() or the model changes, so stale reads are dropped.
 CACHE_FILE = Path(__file__).resolve().parent / "cache" / "plan_reads.json"
 # 7: OCR-fallback reads (model missing, timed out, busy) were cached under ":ocr" before the
@@ -831,7 +833,8 @@ def read_plan(image: bytes, mime: str, *, ocr=None) -> dict:
 class PlanJobs:
     """Background reads with a per-IP and a site-wide daily cap and a result cache.
 
-    shortcut: the cache persists to ml/cache/plan_reads.json, but limits and jobs still reset on restart; move to sqlite if abuse shows up.
+    The cache and the daily total (which caps the AI cost) persist in ml/cache.
+    shortcut: per-IP counts and jobs still reset on restart, so no IP is written to disk; move to sqlite if abuse shows up.
     """
 
     def __init__(self, reader=read_plan, workers: int = 2, now=time.time, cache_file: Path | None = CACHE_FILE):
@@ -844,7 +847,8 @@ class PlanJobs:
         self._cache_file = cache_file  # None keeps the cache in memory only
         self._load_cache()
         self._per_ip: dict[tuple[str, str], int] = {}
-        self._per_day: dict[str, int] = {}
+        self._usage_file = cache_file.with_name("plan_usage.json") if cache_file else None
+        self._per_day: dict[str, int] = self._load_usage()
 
     def _day(self) -> str:
         return datetime.fromtimestamp(self._now(), BANGKOK).strftime("%Y-%m-%d")
@@ -870,21 +874,44 @@ class PlanJobs:
         for digest, result in reads[-CACHE_SIZE:]:  # oldest first, so the newest stay
             self._cache[digest] = result
 
+    def _load_usage(self) -> dict[str, int]:
+        """{day: reads} from disk. A missing file is silent; anything bad starts at zero."""
+        if self._usage_file is None:
+            return {}
+        try:
+            data = json.loads(self._usage_file.read_text(encoding="utf-8"))
+            return {str(data["day"]): int(data["reads"])}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, TypeError, KeyError) as e:
+            log.warning("plan usage %s ignored: %s", self._usage_file, e)
+            return {}
+
+    def _count(self, day: str, client: str, n: int) -> None:
+        """Add n reads to both counters and save the daily total. Caller holds self._lock."""
+        self._per_ip[(day, client)] = self._per_ip.get((day, client), 0) + n
+        self._per_day[day] = self._per_day.get(day, 0) + n
+        self._write_json(self._usage_file, {"day": day, "reads": self._per_day[day]})
+
     def _save_cache(self) -> None:
-        """Write the whole cache atomically. Caller holds self._lock. A failure is logged, never raised."""
-        if self._cache_file is None:
+        """Write the whole cache. Caller holds self._lock."""
+        self._write_json(self._cache_file,
+                         {"version": CACHE_VERSION, "reads": [[d, r] for d, r in self._cache.items()]})
+
+    @staticmethod
+    def _write_json(path: Path | None, data: dict) -> None:
+        """Write atomically; None is a no-op. A failure is logged, never raised."""
+        if path is None:
             return
-        body = json.dumps({"version": CACHE_VERSION, "reads": [[d, r] for d, r in self._cache.items()]},
-                          ensure_ascii=False)
         tmp = None
         try:
-            self._cache_file.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self._cache_file.parent, suffix=".tmp")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(body)
-            os.replace(tmp, self._cache_file)
+                f.write(json.dumps(data, ensure_ascii=False))
+            os.replace(tmp, path)
         except OSError as e:
-            log.warning("plan cache save to %s failed: %s", self._cache_file, e)
+            log.warning("plan cache save to %s failed: %s", path, e)
             if tmp is not None:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp)
@@ -907,17 +934,19 @@ class PlanJobs:
                 raise PlanError("limit_day")
             if sum(1 for v in self._jobs.values() if v["status"] == "pending") >= MAX_PENDING:
                 raise PlanError("busy")
-            self._per_ip[(day, client)] = self._per_ip.get((day, client), 0) + 1
-            self._per_day[day] = self._per_day.get(day, 0) + 1
+            self._count(day, client, 1)
             self._jobs[job_id] = {"status": "pending", "created": now}
-        self._pool.submit(self._run, job_id, digest, image, mime)
+        self._pool.submit(self._run, job_id, digest, image, mime, day, client)
         return self.get(job_id)
 
-    def _run(self, job_id: str, digest: str, image: bytes, mime: str) -> None:
+    def _run(self, job_id: str, digest: str, image: bytes, mime: str, day: str, client: str) -> None:
         try:
             result = self._reader(image, mime)
         except PlanError as e:
             update = {"status": "error", "code": e.code}
+            if e.code in FREE_ERRORS:
+                with self._lock:
+                    self._count(day, client, -1)
         except Exception:  # a bug must not leave the page polling forever
             log.exception("plan job %s crashed", job_id)
             update = {"status": "error", "code": "upstream"}

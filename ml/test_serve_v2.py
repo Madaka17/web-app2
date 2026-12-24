@@ -8,7 +8,7 @@ import pytest
 import api
 from decision import components, confidence_features, fit_confidence
 from prepare_data import (
-    CATEGORICAL, EXTRA_V2, EXTRA_V4, FEATURES, add_features, build_reference, build_training_frame,
+    CATEGORICAL, DATA_DIR, EXTRA_V2, EXTRA_V4, FEATURES, add_features, build_reference, build_training_frame,
     clean, load_raw, log_ppsqm, split,
 )
 from train_models import as_categorical, build_models, fit_all
@@ -16,6 +16,8 @@ from train_models import as_categorical, build_models, fit_all
 
 @pytest.fixture(scope="module")
 def tiny_bundle_and_rows():
+    if not (DATA_DIR / "dotproperty_listings.csv").exists():
+        pytest.skip("needs the scraped CSVs in Data/, which are not in the repo")
     df, _ = clean(load_raw().sample(1500, random_state=1).reset_index(drop=True))
     train_all, _ = split(df)
     fit_rows = train_all[train_all.fold == "fit"].head(400)

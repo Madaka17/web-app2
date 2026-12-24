@@ -110,10 +110,15 @@ describe("normalizeListing", () => {
     expect(normalizeListing(rawListing({ property_type: rawType })).group).toBe(group);
   });
 
-  it("derives area from land_sqwa (1 sq wa = 4 sqm) when area_sqm is null", () => {
-    expect(normalizeListing(rawListing({ area_sqm: null, land_sqwa: 100 })).area).toBe(400);
+  it("derives the area of a land listing from land_sqwa (1 sq wa = 4 sqm) when area_sqm is null", () => {
+    expect(normalizeListing(rawListing({ property_type: "ที่ดิน", area_sqm: null, land_sqwa: 100 })).area).toBe(400);
     // Baania writes 0 for "not stated".
-    expect(normalizeListing(rawListing({ area_sqm: 0, land_sqwa: 100 })).area).toBe(400);
+    expect(normalizeListing(rawListing({ property_type: "ที่ดิน", area_sqm: 0, land_sqwa: 100 })).area).toBe(400);
+  });
+
+  it.each(["บ้าน", "บ้านแฝด", "ทาวน์โฮม"])("does not use the plot size as the floor area of a %s", (property_type) => {
+    expect(normalizeListing(rawListing({ property_type, area_sqm: null, land_sqwa: 100 })).area).toBeNull();
+    expect(normalizeListing(rawListing({ property_type, area_sqm: 0, land_sqwa: 100 })).area).toBeNull();
   });
 
   it("gives null area when both area fields are null", () => {
@@ -170,6 +175,12 @@ describe("applyFilter", () => {
 
   it("drops points cheaper than priceMin", () => {
     expect(applyFilter(listings, filter({ priceMin: "5000000" })).map((p) => p.id)).toEqual(["house", "nullArea"]);
+  });
+
+  it("reads a price bound typed with thousands separators", () => {
+    const typed = applyFilter(listings, { ...EMPTY_FILTER, priceMax: "3,000,000" });
+    expect(typed).toEqual(applyFilter(listings, { ...EMPTY_FILTER, priceMax: "3000000" }));
+    expect(typed.length).toBeLessThan(listings.length);
   });
 
   it("drops a null-area listing when a size bound is set", () => {

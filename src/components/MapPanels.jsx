@@ -23,7 +23,7 @@ const BASES = [
   { key: 'terrain', icon: Mountain, tone: '#8fa3a8' },
 ];
 
-export function LayerPanel({ baseMap, setBaseMap, measuring, setMeasuring, cityPlan, setCityPlan, onClose }) {
+export function LayerPanel({ baseMap, setBaseMap, measuring, setMeasuring, onClose }) {
   const { t } = useLang();
   return (
     <div role="dialog" aria-labelledby="layer-panel-title" className="anim-fade absolute right-full top-0 mr-1.5 flex w-[min(calc(100vw-4.75rem),300px)] flex-col gap-3 max-[380px]:mr-1 max-[380px]:w-[min(calc(100vw-3.75rem),280px)] sm:mr-3 sm:w-[min(calc(100vw-5.5rem),340px)] md:w-[min(calc(100vw-6rem),360px)] md:max-lg:top-12" style={{ zIndex: 1100 }}>
@@ -58,13 +58,6 @@ export function LayerPanel({ baseMap, setBaseMap, measuring, setMeasuring, cityP
             <span className="flex-1 text-[13px] text-ink-primary">{t('measure')}</span>
             <Toggle on={measuring} onChange={setMeasuring} label={t('measure')} />
           </div>
-          <div className="border-t border-line pt-3">
-            <span className="text-[11px] font-medium text-[#9CA3AF] sm:text-xs">{t('cityPlan')}</span>
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-[13px] text-ink-primary">BKK</span>
-              <Toggle on={cityPlan} onChange={setCityPlan} label="BKK" />
-            </div>
-          </div>
         </div>
       </section>
     </div>
@@ -87,13 +80,14 @@ function FakeSelect({ label, value, options, onChange }) {
 
 function RangeField({ label, value, onChange }) {
   const { t } = useLang();
+  const digits = (event) => event.target.value.replace(/[^\d.,]/g, '');
   return (
     <div>
       <span className="mb-1 block text-xs font-medium text-ink-primary">{label}</span>
       <div className="flex items-center gap-2">
-        <input inputMode="numeric" placeholder={t('min')} value={value[0]} onChange={(e) => onChange([e.target.value, value[1]])} className="h-10 min-w-0 flex-1 rounded-lg border border-line px-3 text-sm outline-none focus:border-primary" />
+        <input inputMode="numeric" placeholder={t('min')} value={value[0]} onChange={(e) => onChange([digits(e), value[1]])} className="h-10 min-w-0 flex-1 rounded-lg border border-line px-3 text-sm outline-none focus:border-primary" />
         <span className="text-ink-muted">-</span>
-        <input inputMode="numeric" placeholder={t('max')} value={value[1]} onChange={(e) => onChange([value[0], e.target.value])} className="h-10 min-w-0 flex-1 rounded-lg border border-line px-3 text-sm outline-none focus:border-primary" />
+        <input inputMode="numeric" placeholder={t('max')} value={value[1]} onChange={(e) => onChange([value[0], digits(e)])} className="h-10 min-w-0 flex-1 rounded-lg border border-line px-3 text-sm outline-none focus:border-primary" />
       </div>
     </div>
   );
