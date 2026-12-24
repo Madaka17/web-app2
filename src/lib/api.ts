@@ -53,28 +53,6 @@ export interface Decision {
   beta: number | null;
 }
 
-/** One factor's share of the prediction (ml/explain.py, log price per sqm). */
-export interface ExplanationGroup {
-  key: string;
-  log: number;
-  pct: number;
-}
-
-export interface ExplanationFeature {
-  key: string;
-  label: string;
-  icon: string;
-  pct: number;
-}
-
-/** Why this price (ml/api.py _explain): base, factor shares, and the unexplained rest. */
-export interface Explanation {
-  base_price: number;
-  groups: ExplanationGroup[];
-  other_pct: number;
-  top_features: ExplanationFeature[];
-}
-
 export interface ApiPrediction extends PredictionResult {
   comparables: Comparables;
   decision?: Decision | null;
@@ -188,19 +166,6 @@ export function predict(
   signal?: AbortSignal,
 ): Promise<ApiPrediction> {
   return request<ApiPrediction>("/api/predict", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-    signal,
-  });
-}
-
-/** Why this price, for the same request body as predict (ml/api.py /api/explain). */
-export function explain(
-  input: PredictionInput,
-  signal?: AbortSignal,
-): Promise<Explanation> {
-  return request<Explanation>("/api/explain", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),

@@ -15,3 +15,11 @@ const LAND_COLLATERAL = "ที่ดิน";
 export function isLandCollateral(collateralType: string | null | undefined): boolean {
   return collateralType === LAND_COLLATERAL;
 }
+
+/** Signed percent to one decimal place, with U+2212 as the minus sign. */
+export function signedPct(pct: number): string {
+  const rounded = Math.round(pct * 10) / 10;
+  if (rounded === 0) return "0.0%";
+  const sign = rounded > 0 ? "+" : "\u2212";
+  return `${sign}${Math.abs(rounded).toFixed(1)}%`;
+}

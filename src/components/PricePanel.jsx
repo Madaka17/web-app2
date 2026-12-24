@@ -1,13 +1,11 @@
 import { useEffect, useId, useState } from 'react';
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, CheckCircle2, HelpCircle, Home, Info, Layers, MapPin, Minus, Percent, Scale, Target, TrendingUp, X, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, HelpCircle, Home, Info, MapPin, Minus, Percent, Scale, Target, TrendingUp, X, XCircle } from 'lucide-react';
 import { useLang } from '../i18n.jsx';
 import { LOCATIONS, findLocationPath } from '../lib/locations';
 import { AREA_MAX, AREA_MIN, DEFAULT_FORM, askingGap, gapApplies, isInCoverage, listingPropertyType, targetPatch, toPayload } from '../lib/priceForm';
-import { formatBaht, isLandCollateral } from '../lib/prediction';
+import { formatBaht, isLandCollateral, signedPct } from '../lib/prediction';
 import { getHealth } from '../lib/api';
 import { usePrediction } from '../lib/usePrediction.js';
-import { useExplanation } from '../lib/useExplanation.js';
-import { barWidth, groupLabelKey, signedPct } from '../lib/explanation';
 import { forecastPrice, indexIsStale } from '../lib/forecast';
 import { DEFAULT_YEAR, YEAR_MAX, YEAR_MIN } from '../lib/defaults';
 import growth from '../data/priceGrowth.json';
@@ -26,7 +24,6 @@ const PROPERTY_TYPES = [
 function isUsableResult(r) {
   return Boolean(r)
     && Number.isFinite(r.predictedPrice)
-    && Array.isArray(r.contributions)
     && r.comparables != null
     && r.meta != null
     && Number.isFinite(r.meta.within_20pct)
@@ -315,67 +312,6 @@ export function ForecastSection({ estimate, propertyType }) {
   );
 }
 
-// Why this price: the base, each factor's share, and the unexplained rest. Hidden on error or when there is nothing to show.
-function ExplanationSection({ data, loading, fmtBaht }) {
-  const { t } = useLang();
-  if (loading) {
-    return (
-      <Section title={t('explainTitle')} icon={BarChart3}>
-        <div aria-hidden="true" className="animate-pulse rounded-xl bg-surface-soft h-24" />
-      </Section>
-    );
-  }
-  if (!data) return null;
-  const maxAbs = Math.max(0, ...data.groups.map((g) => Math.abs(g.pct)));
-  return (
-    <Section title={t('explainTitle')} icon={BarChart3}>
-      <div className="space-y-3 rounded-2xl border border-line p-3 text-xs">
-        <p className="flex items-baseline justify-between gap-2">
-          <span className="min-w-0 text-ink-secondary">{t('explainBase')}</span>
-          <span className="shrink-0 font-display font-bold tabular-nums text-ink-primary">{fmtBaht(data.base_price)}</span>
-        </p>
-        <ul className="space-y-2.5">
-          {data.groups.map((g) => {
-            const labelKey = groupLabelKey(g.key);
-            const positive = g.pct >= 0;
-            return (
-              <li key={g.key}>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="min-w-0 break-words text-ink-secondary">{labelKey ? t(labelKey) : g.key}</span>
-                  <span className="shrink-0 tabular-nums text-ink-primary">{signedPct(g.pct)}</span>
-                </div>
-                <div aria-hidden="true" className="relative mt-1 h-1.5 w-full rounded-full bg-surface-soft">
-                  <div className="absolute inset-y-0 left-1/2 w-px bg-line" />
-                  <div
-                    className={`absolute inset-y-0 rounded-full ${positive ? 'left-1/2 bg-[#DC2626]/60' : 'right-1/2 bg-ink-muted/50'}`}
-                    style={{ width: `${barWidth(g.pct, maxAbs)}%` }}
-                  />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-        <p className="flex items-baseline justify-between gap-2 text-ink-muted">
-          <span className="min-w-0">{t('explainOther')}</span>
-          <span className="shrink-0 tabular-nums">{signedPct(data.other_pct)}</span>
-        </p>
-        <details>
-          <summary className="cursor-pointer text-ink-secondary">{t('explainDetail')}</summary>
-          <ul className="mt-2 space-y-1">
-            {data.top_features.map((f) => (
-              <li key={f.key} className="flex items-baseline justify-between gap-2">
-                <span className="min-w-0 break-words text-ink-secondary">{f.label}</span>
-                <span className="shrink-0 tabular-nums text-ink-primary">{signedPct(f.pct)}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-        <p className="text-[11px] leading-relaxed text-ink-muted">{t('explainNote')}</p>
-      </div>
-    </Section>
-  );
-}
-
 export default function PricePanel({ target, onClearTarget, onClose, onPrediction }) {
   const { t } = useLang();
   // Baht amounts use the active language's unit labels.
@@ -408,8 +344,6 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
   const rangeFirst = showResult && Boolean(result.decision) && result.decision.label !== 'accept';
   // The stale result belongs to the current target only when its lat and lng match.
   const resultIsCurrent = Boolean(resultPayload) && resultPayload.lat === payload?.lat && resultPayload.lng === payload?.lng;
-  // The explanation is fetched only for the result on screen, after its prediction has settled.
-  const explained = useExplanation(showResult && resultIsCurrent && !target?.live ? resultPayload : null);
   // Reported to the 3D map as primitives, so the effect runs only when the estimate changes. The parent passes a stable setter.
   // Until the price for a moved pin arrives, the last estimate stays up, marked as updating.
   const reportable = showResult;
@@ -457,7 +391,6 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
         : { label: t('compNearestSize'), ppsqm: c.nearest_size_ppsqm, n: null },
     ]
     : [];
-  const weightSum = showResult ? result.contributions.reduce((s, m) => s + m.weight, 0) || 1 : 1;
   const healthLabel = health === 'ok' ? t('healthOk') : health === 'down' ? t('healthDown') : t('healthChecking');
   const maxPpsqm = compRows.reduce((m, r) => Math.max(m, r.ppsqm), 0);
 
@@ -706,26 +639,6 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
                   {t('thinSample')}
                 </p>
               )}
-            </Section>
-
-            <ExplanationSection data={explained.explanation} loading={explained.loading} fmtBaht={fmtBaht} />
-
-            <Section title={t('models')} icon={Layers}>
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-soft" aria-hidden="true">
-                {result.contributions.map((m) => (
-                  <span key={m.name} style={{ width: `${(m.weight / weightSum) * 100}%`, background: m.color }} />
-                ))}
-              </div>
-              <ul className="text-xs">
-                {result.contributions.map((m) => (
-                  <li key={m.name} className="flex items-center gap-2 py-1">
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: m.color }} aria-hidden="true" />
-                    <span className="flex-1 text-ink-secondary">{m.name}</span>
-                    <span className="tabular-nums text-ink-muted">{Math.round((m.weight / weightSum) * 100)}%</span>
-                    <span className="w-28 text-right tabular-nums text-ink-primary">{fmtBaht(m.prediction)}</span>
-                  </li>
-                ))}
-              </ul>
             </Section>
 
             <details>
