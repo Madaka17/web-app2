@@ -61,6 +61,7 @@ export default function BuildCostPage() {
   usePageMeta(`${t('bcTitle')} | ${BRAND}`, t('bcLead'));
   const [plan, setPlan] = useState(null);
   const [floors, setFloors] = useState(1);
+  const [noScale, setNoScale] = useState(false);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [presetId, setPresetId] = useState('standard');
   const [selection, setSelection] = useState(PRESETS.standard);
@@ -87,8 +88,9 @@ export default function BuildCostPage() {
     setSeconds(0);
     try {
       const read = await readPlan(file, controller.signal, setSeconds);
-      const { floors: f, sources: s, ...rest } = read;
+      const { floors: f, has_scale, sources: s, ...rest } = read;
       setFloors(f);
+      setNoScale(has_scale === false);
       setSources(s ?? null);
       setPlan(rest);
     } catch (e) {
@@ -107,6 +109,7 @@ export default function BuildCostPage() {
     setError(null);
     setSources(null);
     setFloors(1);
+    setNoScale(false);
     setPlan({ rooms: [{ ...EMPTY_ROOM, name: t('rt_living'), type: 'living', width_m: 4, length_m: 4 }], doors: 1, windows: 1, exterior_wall_m: 16, interior_wall_m: 0 });
   };
 
@@ -174,6 +177,7 @@ export default function BuildCostPage() {
           {plan && (
             <Card title={t('bcStep2')} className="print:hidden">
               <p className="mb-3 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900"><AlertTriangle size={16} className="shrink-0" /> {t('bcCheckWarn')}</p>
+              {noScale && <p className="mb-3 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900"><AlertTriangle size={16} className="shrink-0" aria-hidden="true" /> {t('bcNoScaleWarn')}</p>}
               {floors > 1 && <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{t('bcFloorsWarn')}</p>}
               {overrides.length > 0 && (
                 <div className="mb-3 rounded-xl bg-surface-2 px-3 py-2 text-sm text-ink-primary">

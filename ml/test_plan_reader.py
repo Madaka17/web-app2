@@ -135,6 +135,33 @@ def test_clean_room_keys_are_schema_only():
         assert set(r) == {"name", "type", "width_m", "length_m"}
 
 
+ROOMS = [{"floor": 1, "name": "a", "type": "other", "width_m": 3, "length_m": 3}]
+VALID_SIZES = [{"floor": 1, "width_m": 10, "length_m": 10}]
+
+
+def test_has_scale_true_when_dimensions_and_floor_sizes_are_valid():
+    raw = {"has_dimensions": True, "floor_sizes": VALID_SIZES, "rooms": ROOMS}
+    assert clean(raw)["has_scale"] is True
+
+
+def test_has_scale_false_when_no_dimensions_even_with_floor_sizes():
+    raw = {"has_dimensions": False, "floor_sizes": VALID_SIZES, "rooms": ROOMS}
+    assert clean(raw)["has_scale"] is False
+
+
+def test_has_scale_false_when_dimensions_but_floor_sizes_unusable():
+    for sizes in [None, [], "x", [{"floor": "a"}], [{"floor": 1, "width_m": "x", "length_m": 3}]]:
+        raw = {"has_dimensions": True, "floor_sizes": sizes, "rooms": ROOMS}
+        assert clean(raw)["has_scale"] is False, sizes
+
+
+def test_has_scale_false_when_key_missing_or_not_a_bool():
+    no_key = {"floor_sizes": VALID_SIZES, "rooms": ROOMS}
+    assert clean(no_key)["has_scale"] is False
+    as_string = {"has_dimensions": "true", "floor_sizes": VALID_SIZES, "rooms": ROOMS}
+    assert clean(as_string)["has_scale"] is False
+
+
 def test_unreadable_answers():
     raises("unreadable", parse, "ขออภัย อ่านแปลนไม่ได้")
     raises("unreadable", parse, "{not json}")
