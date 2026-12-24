@@ -9,7 +9,7 @@ import pytest
 
 import evaluate
 from evaluate import Config, accept, latest_full, log_result, make_models, pick_weights, prepare, run
-from prepare_data import BASE_FEATURES, EXTRA_V2, TARGET, clean, load_raw, log_ppsqm, split
+from prepare_data import BASE_FEATURES, DATA_DIR, EXTRA_V2, TARGET, clean, load_raw, log_ppsqm, split
 
 
 def _m(mdape: float, r2: float) -> dict:
@@ -144,6 +144,8 @@ def test_pick_weights_floor_and_sum():
 
 @pytest.fixture(scope="module")
 def raw_sample():
+    if not (DATA_DIR / "dotproperty_listings.csv").exists():
+        pytest.skip("needs the scraped CSVs in Data/, which are not in the repo")
     # real load_raw() once, then a fixed 3,000-row subsample
     return load_raw().sample(3000, random_state=0).reset_index(drop=True)
 

@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import L from 'leaflet';
 import { useLang } from '../i18n.jsx';
 import { clusterByCell, escapeHtml, pinColor, safeHttpUrl } from '../lib/mapData';
-import { BASE_LAYERS } from '../lib/baseLayers';
+import { BASE_LAYERS, DEFAULT_CENTER } from '../lib/baseLayers';
 
 function tileLayers(baseMap) {
   // A layer with maxNativeZoom shows its last real tiles scaled up past that zoom instead of blank tiles.
@@ -69,13 +69,12 @@ function renderPoints(map, group, points, { onDot, clusterTitle, colorBy }) {
   });
 }
 
-const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, measuring, focus, viewRef, target, onPick, onSelectPoint, colorBy = 'type' }, ref) {
+const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, measuring, focus, viewRef, target, onPick, onSelectPoint, colorBy = 'type' }, ref) {
   const { t } = useLang();
   const box = useRef(null);
   const mapRef = useRef(null);
   const groupRef = useRef(null);
   const baseRef = useRef(null);
-  const planRef = useRef(null);
   const targetRef = useRef(null);
   const pointsRef = useRef(points);
   const colorByRef = useRef(colorBy);
@@ -108,16 +107,19 @@ const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, mea
     zoomIn: () => mapRef.current?.zoomIn(),
     zoomOut: () => mapRef.current?.zoomOut(),
     flyTo: (latlng, zoom) => mapRef.current?.flyTo(latlng, zoom ?? mapRef.current.getZoom(), { duration: 0.8 }),
-    locate: () => {
+    locate: (onFail) => {
       const map = mapRef.current;
       if (!map) return;
-      if (!navigator.geolocation) return;
-      navigator.geolocation.getCurrentPosition((pos) => map.flyTo([pos.coords.latitude, pos.coords.longitude], 14));
+      if (!navigator.geolocation) {
+        onFail();
+        return;
+      }
+      navigator.geolocation.getCurrentPosition((pos) => map.flyTo([pos.coords.latitude, pos.coords.longitude], 14), onFail);
     },
   }));
 
   useEffect(() => {
-    const map = L.map(box.current, { zoomControl: false, attributionControl: true, center: viewRef.current ? [viewRef.current.lat, viewRef.current.lng] : [13.752, 100.52], zoom: viewRef.current ? Math.round(viewRef.current.zoom) : 12, minZoom: 6, maxZoom: 18 });
+    const map = L.map(box.current, { zoomControl: false, attributionControl: true, center: viewRef.current ? [viewRef.current.lat, viewRef.current.lng] : [DEFAULT_CENTER.lat, DEFAULT_CENTER.lng], zoom: viewRef.current ? Math.round(viewRef.current.zoom) : 12, minZoom: 6, maxZoom: 18 });
     mapRef.current = map;
     map.attributionControl.setPrefix(false);
     map.createPane('target');
@@ -184,21 +186,6 @@ const MapCanvas = forwardRef(function MapCanvas({ points, baseMap, cityPlan, mea
       }).addTo(map);
     }
   }, [target]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    if (cityPlan && !planRef.current) {
-      planRef.current = L.layerGroup([
-        L.polygon([[13.8, 100.47], [13.8, 100.56], [13.72, 100.56], [13.72, 100.47]], { color: '#f59e0b', weight: 1, fillOpacity: 0.22, interactive: false }),
-        L.polygon([[13.72, 100.56], [13.72, 100.66], [13.65, 100.66], [13.65, 100.56]], { color: '#ef4444', weight: 1, fillOpacity: 0.22, interactive: false }),
-        L.polygon([[13.8, 100.56], [13.8, 100.68], [13.72, 100.68], [13.72, 100.56]], { color: '#10b981', weight: 1, fillOpacity: 0.22, interactive: false }),
-      ]).addTo(map);
-    } else if (!cityPlan && planRef.current) {
-      planRef.current.remove();
-      planRef.current = null;
-    }
-  }, [cityPlan]);
 
   useEffect(() => {
     measuringRef.current = measuring;

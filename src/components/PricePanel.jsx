@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, HelpCircle, Home, Info, MapPin, Minus, Percent, Scale, Target, TrendingUp, X, XCircle } from 'lucide-react';
 import { useLang } from '../i18n.jsx';
 import { LOCATIONS, findLocationPath } from '../lib/locations';
-import { AREA_MAX, AREA_MIN, DEFAULT_FORM, askingGap, gapApplies, isInCoverage, listingPropertyType, targetPatch, toPayload } from '../lib/priceForm';
+import { AREA_MAX, AREA_MIN, CLEARED_FACTS, DEFAULT_FORM, askingGap, gapApplies, hasSize, isInCoverage, listingPropertyType, targetPatch, toPayload } from '../lib/priceForm';
 import { formatBaht, isLandCollateral, signedPct } from '../lib/prediction';
 import { getHealth } from '../lib/api';
 import { usePrediction } from '../lib/usePrediction.js';
@@ -317,18 +317,27 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
   // Baht amounts use the active language's unit labels.
   const fmtBaht = (value) => formatBaht(value, { million: t('mthb'), baht: t('thb') });
   const [form, setForm] = useState(DEFAULT_FORM);
-  const health = useHealth();
+  const checkedHealth = useHealth();
 
-  const patch = (fields) => setForm((f) => ({ ...f, ...fields }));
+  // The form still holds the facts of a picked pin; an edit makes them the user's own.
+  const [carried, setCarried] = useState(false);
+
+  const patch = (fields) => {
+    setCarried(false);
+    setForm((f) => ({ ...f, ...fields }));
+  };
 
   // A new target (map click, listing or project pin) writes its fields into the form.
   useEffect(() => {
-    if (target) setForm((f) => ({ ...f, ...targetPatch(target) }));
+    if (!target) return;
+    setForm((f) => ({ ...f, ...targetPatch(target) }));
+    if (target.point) setCarried(true);
   }, [target]);
 
   const inCoverage = !target || isInCoverage(target.lat, target.lng);
-  const payload = inCoverage ? toPayload(form, target) : null;
-  const { result, resultPayload, running, error } = usePrediction(payload, target?.live);
+  const sized = hasSize(form);
+  const payload = inCoverage && sized ? toPayload(form, target) : null;
+  const { result, resultPayload, running, error, down, retrying, retry } = usePrediction(payload, target?.live);
 
   const point = target?.point ?? null;
   const pointTitle = point ? (point.kind === 'listing' ? point.title : point.name) : null;
@@ -391,6 +400,8 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
         : { label: t('compNearestSize'), ppsqm: c.nearest_size_ppsqm, n: null },
     ]
     : [];
+  // A price request says more about the model than the check made when the panel opened.
+  const health = down ? 'down' : result && !error ? 'ok' : checkedHealth;
   const healthLabel = health === 'ok' ? t('healthOk') : health === 'down' ? t('healthDown') : t('healthChecking');
   const maxPpsqm = compRows.reduce((m, r) => Math.max(m, r.ppsqm), 0);
 
@@ -468,6 +479,12 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
             hint={`${t('rangeLabel')} ${AREA_MIN}–${AREA_MAX} ${t('sqm')}`}
             onChange={(area) => patch({ area })}
           />
+          {carried && !point && sized && (
+            <div role="status" className="flex items-start justify-between gap-2 rounded-lg bg-amber-50 p-2.5 text-xs leading-relaxed text-amber-900">
+              <span>{t('carriedFacts')}</span>
+              <button type="button" onClick={() => patch(CLEARED_FACTS)} className="shrink-0 font-semibold underline">{t('clearFacts')}</button>
+            </div>
+          )}
         </Section>
 
         <details className="rounded-lg border border-line p-3">
@@ -515,10 +532,19 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
           <div role="status" className="rounded-lg border border-line bg-surface-soft p-3 text-sm leading-relaxed text-ink-secondary">{t('outOfCoverage')}</div>
         )}
 
+        {inCoverage && !sized && (
+          <div role="status" className="rounded-lg border border-line bg-surface-soft p-3 text-sm leading-relaxed text-ink-secondary">
+            {isListing && point.area == null && <p>{t('gapNoArea')}</p>}
+            <p className="font-semibold text-ink-primary">{t('enterSize')}</p>
+          </div>
+        )}
+
         {inCoverage && failed && (
           <div role="alert" className="rounded-lg border border-[#DC2626]/30 bg-red-50 p-3 text-sm text-[#DC2626]">
             <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={15} className="shrink-0" aria-hidden="true" />{t('apiError')}</p>
-            {error && <p className="mt-1 break-words text-xs text-[#991b1b]">{error}</p>}
+            {error && !down && <p className="mt-1 break-words text-xs text-[#991b1b]">{error}</p>}
+            {retrying && <p className="mt-1 text-xs text-[#991b1b]">{t('apiRetrying')}</p>}
+            <button type="button" onClick={retry} className="btn-outline btn-sm btn-pill mt-2">{t('retry')}</button>
           </div>
         )}
 
@@ -554,6 +580,12 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
                   marker={isListing && resultIsCurrent && gap != null ? point.price : undefined}
                   markerClass={gapStyle.bg ?? ''}
                 />
+                {target?.source === 'map' && result.meta.project && (
+                  <p className="mt-2 flex items-start gap-1.5 text-[11px] text-amber-700">
+                    <Info size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+                    <span>{t('projectPriced').replace('{name}', () => result.meta.project)}</span>
+                  </p>
+                )}
                 {result.meta.estate_unmeasured && (
                   <p className="mt-2 flex items-start gap-1.5 text-[11px] text-amber-700">
                     <Info size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -602,7 +634,7 @@ export default function PricePanel({ target, onClearTarget, onClose, onPredictio
                       <p className={`mt-1 text-xs ${gapTone}`}>{gapVerdict}</p>
                     </>
                   )}
-                  {priced && gap == null && <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{t('gapNotComparable')}</p>}
+                  {priced && gap == null && <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{t(point.area == null ? 'gapNoArea' : 'gapNotComparable')}</p>}
                   {!priced && <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{t('typeUnsupported')}</p>}
                 </div>
               )}

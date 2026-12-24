@@ -560,8 +560,9 @@ look more reliable than an unseen one.
 ### Pin decisions
 
 `ml/score_listings.py` scores every pin in `public/listings.json` through the
-API in-process and writes `public/decisions.json`. It currently holds 1,903 decisions:
-accept 564, defer 306, reject 1,033.
+API in-process and writes `public/decisions.json`. It currently holds 1,624 decisions:
+accept 389, defer 470, reject 765. A house or townhouse whose listing gives only the plot
+size is left out, because a plot size is not a floor area.
 Re-run it after retraining or refreshing the listings.
 
 ## Explaining each estimate (SHAP)

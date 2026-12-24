@@ -11,3 +11,5 @@ export const BASE_LAYERS = {
   terrain: [{ url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', maxNativeZoom: 17, attribution:'Map data &copy; OpenStreetMap contributors, SRTM | Map style &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' }],
 };
 
+/** Where the map opens. */
+export const DEFAULT_CENTER = { lat: 13.752, lng: 100.52 };

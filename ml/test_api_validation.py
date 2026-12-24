@@ -29,6 +29,10 @@ REJECTED = [
      _raw('{%s, "nUnits": Infinity}' % OBJECT_AREA), 400, "nUnits"),
     ("predict-infinite-year", "post", "/api/predict",
      _raw('{%s, "year": Infinity}' % OBJECT_AREA), 400, "year"),
+    ("predict-huge-integer-area", "post", "/api/predict",
+     _raw('{"subdistrictId": "103301", "propertyType": "condo", "area": 1%s}' % ("0" * 400)), 400, "area"),
+    ("predict-huge-integer-lat", "post", "/api/predict",
+     _raw('{%s, "lng": 100.5, "lat": 1%s}' % (OBJECT_AREA, "0" * 400)), 400, "lat"),
     ("predict-estate-list", "post", "/api/predict",
      {"json": {"subdistrictId": "103301", "area": 120, "propertyType": "condo", "estate": ["in"]}},
      400, "estate"),
@@ -72,3 +76,30 @@ def test_map_listing_with_zero_area_is_not_priced_as_a_tiny_one():
     row = {"property_type": "ที่ดิน", "area_sqm": 0, "land_sqwa": 75, "latitude": 13.9, "longitude": 100.6}
     assert body_for(row)["area"] == 300
     assert body_for({**row, "land_sqwa": None}) is None
+
+
+def _pins(monkeypatch, rows):
+    """Serve nearest_location from these (metres north, district) pins."""
+    import numpy as np
+    import pandas as pd
+    from sklearn.neighbors import BallTree
+
+    import api
+    points = pd.DataFrame([{"lat": 13.7 + m / 111_195, "lng": 100.5, "province": "P", "district": d,
+                            "sub_district": f"{d}-sub"} for m, d in rows])
+    monkeypatch.setattr(api, "POINTS", points)
+    monkeypatch.setitem(api.BUNDLE, "locator",
+                        BallTree(np.radians(points[["lat", "lng"]].to_numpy()), metric="haversine"))
+    return api.nearest_location
+
+
+def test_one_stray_pin_does_not_decide_the_district_of_a_click(monkeypatch):
+    # The stray pin holds many listings, which still count as one vote.
+    locate = _pins(monkeypatch, [(30, "stray")] * 40 + [(40, "right"), (-45, "right"), (50, "right"), (-60, "right")])
+    assert locate(13.7, 100.5) == {"province": "P", "district": "right", "subdistrict": "right-sub",
+                                   "in_training_data": True}
+
+
+def test_a_click_on_a_pin_keeps_that_pins_district(monkeypatch):
+    locate = _pins(monkeypatch, [(5, "own"), (30, "other"), (-30, "other"), (40, "other")])
+    assert locate(13.7, 100.5)["district"] == "own"

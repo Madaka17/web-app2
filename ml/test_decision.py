@@ -297,6 +297,10 @@ def test_body_for_skips_unpriceable_rows():
     assert body_for(_row(property_type="สำนักงาน")) is None
     assert body_for(_row(area_sqm=None, land_sqwa=None)) is None
     assert body_for(_row(latitude=15.0)) is None
+    # A plot size is not a floor area, so a house or townhouse without area_sqm is not scored.
+    for kind in ("บ้าน", "บ้านแฝด", "ทาวน์โฮม"):
+        assert body_for(_row(property_type=kind, area_sqm=None, land_sqwa=60)) is None
+    assert body_for(_row(property_type="ที่ดิน", area_sqm=None, land_sqwa=60))["area"] == 240
 
     body = body_for(_row(area_sqm=5.0))
     assert body is not None

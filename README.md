@@ -73,7 +73,8 @@ ml/.venv/bin/pip install -r ml/requirements.txt  # Windows: ml\.venv\Scripts\pip
 
 On macOS, also run `brew install libomp`. LightGBM and XGBoost need it. macOS setup has not been tested yet.
 
-The model test suite (`ml/test_pipeline.py`) also uses pytest, which is not in the requirements file.
+The Python tests, the tuning scripts and the scrapers need `ml/requirements-dev.txt`, which includes the file above.
+Tests that read the scraped CSVs in `Data/` are skipped when those files are missing.
 
 ### Hosting the API separately
 
@@ -120,8 +121,7 @@ per screen cell of listings (height = median asking price per sqm), and a red
 column at the target that shows the live estimate. Its solid part reaches the
 estimate and its translucent part reaches the upper bound. Drag the red pin to
 move the target. The toggle button on the map switches views and updates the
-query string. Measuring and the city plan are 2D only, so turning either on
-returns to 2D. Browsers without WebGL 2 fall back to 2D with a message.
+query string. Measuring is 2D only, so turning it on returns to 2D. Browsers without WebGL 2 fall back to 2D with a message.
 
 The 3D view loads MapLibre GL when it opens, so the 2D page does not download it.
 

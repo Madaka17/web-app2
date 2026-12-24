@@ -54,7 +54,8 @@ export function targetPatch(target: PriceTarget): Partial<PredictionInput> {
     if (propertyType) patch.propertyType = propertyType;
     if (point.bedrooms !== null) patch.bedrooms = point.bedrooms;
     if (point.bathrooms !== null) patch.bathrooms = point.bathrooms;
-    if (point.area !== null) patch.area = point.area;
+    // Without a stated size the field is emptied, so the size of an earlier pin is not priced.
+    patch.area = point.area ?? undefined;
     return patch;
   }
 
@@ -67,6 +68,16 @@ export function targetPatch(target: PriceTarget): Partial<PredictionInput> {
     patch.estate = "in";
   }
   return patch;
+}
+
+/** Empties what describes one property, and keeps its type and place. */
+export const CLEARED_FACTS: Partial<PredictionInput> = {
+  area: undefined, bedrooms: undefined, bathrooms: undefined, buildingAge: undefined, landSqwa: undefined, floors: undefined, corner: undefined,
+};
+
+/** False while the size is empty: there is nothing to price yet. */
+export function hasSize(form: Partial<PredictionInput>): boolean {
+  return Number.isFinite(form.area);
 }
 
 /** Property types whose request carries landSqwa and corner (ml/api.py SIZE_TYPES). */

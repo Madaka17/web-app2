@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Construction } from 'lucide-react';
 import { useLang } from '../i18n.jsx';
 
 const AlertContext = createContext(null);
@@ -40,15 +39,6 @@ function NoticeDialog({ title, children, onOk, okLabel }) {
   );
 }
 
-function CenterCard({ children, label }) {
-  return (
-    <div className="fixed inset-0 z-[3100] flex items-center justify-center p-4">
-      <Backdrop />
-      <div role="alertdialog" aria-modal="true" aria-label={label} className="relative w-full max-w-sm rounded-2xl bg-white p-6 text-center">{children}</div>
-    </div>
-  );
-}
-
 export function AlertHost() {
   const { t } = useLang();
   const { alert, setAlert, close } = useAlerts();
@@ -56,10 +46,10 @@ export function AlertHost() {
   let content = null;
   if (alert.type === 'edu') {
     content = (
-      <NoticeDialog title="ข้อมูลเพื่อการศึกษา" okLabel="ตกลง" onOk={() => setAlert({ type: 'pdpa', after: alert.after })}>
+      <NoticeDialog title={t('dataNoticeTitle')} okLabel={t('ok')} onOk={() => setAlert({ type: 'pdpa', after: alert.after })}>
         <div className="space-y-1">
-          <p>ข้อมูลในเว็บตัวอย่างนี้สมมติขึ้นเพื่อการสาธิต</p>
-          <p className="font-bold text-ink-primary">ไม่ใช่ประกาศจริง</p>
+          <p>{t('dataNoticeBody')}</p>
+          <p className="font-bold text-ink-primary">{t('dataNoticeStrong')}</p>
         </div>
       </NoticeDialog>
     );
@@ -75,14 +65,6 @@ export function AlertHost() {
       >
         <p>หากเว็บนี้เปิดใช้งานจริงและมีข้อมูลส่วนบุคคล ผู้ใช้ต้องปฏิบัติตามกฎหมายคุ้มครองข้อมูลส่วนบุคคล พ.ศ. 2562 หากไม่ประสงค์ดำเนินการต่อ โปรดออกจากหน้านี้ แล้วกดตกลงเพื่อปิดข้อความนี้</p>
       </NoticeDialog>
-    );
-  } else if (alert.type === 'dev') {
-    content = (
-      <CenterCard label={t('devNotice')}>
-        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-primary/10 text-primary"><Construction size={32} /></div>
-        <p className="text-sm leading-relaxed text-ink-secondary">{t('devNotice')} 🙏</p>
-        <button type="button" onClick={close} className="btn-primary btn-md mt-6 w-full">{t('gotIt')}</button>
-      </CenterCard>
     );
   }
   return createPortal(content, document.body);

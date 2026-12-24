@@ -171,10 +171,13 @@ const MapCanvas3D = forwardRef(function MapCanvas3D({ points, baseMap, focus, vi
     zoomIn: () => mapRef.current?.zoomIn(),
     zoomOut: () => mapRef.current?.zoomOut(),
     flyTo: (latlng, zoom) => flyLeaflet(latlng, zoom),
-    locate: () => {
+    locate: (onFail) => {
       if (!mapRef.current) return;
-      if (!navigator.geolocation) return;
-      navigator.geolocation.getCurrentPosition((pos) => flyLeaflet([pos.coords.latitude, pos.coords.longitude], 14));
+      if (!navigator.geolocation) {
+        onFail();
+        return;
+      }
+      navigator.geolocation.getCurrentPosition((pos) => flyLeaflet([pos.coords.latitude, pos.coords.longitude], 14), onFail);
     },
   }));
 

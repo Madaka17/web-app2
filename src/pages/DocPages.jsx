@@ -32,7 +32,7 @@ const POLICY = [
 
 const TERMS = [
   { h: `เงื่อนไขการใช้งานตัวอย่างของ ${BRAND} (Sample Terms)` },
-  { p: `หน้านี้เป็นข้อความตัวอย่างสำหรับเว็บไซต์สาธิต ${BRAND} ข้อมูลประกาศ ราคา และตำแหน่งทั้งหมดในเว็บไซต์นี้สมมติขึ้น จึงไม่ควรนำไปใช้ตัดสินใจซื้อ ขาย หรือลงทุนจริง` },
+  { p: `หน้านี้เป็นข้อความตัวอย่างของ ${BRAND} ประกาศบนแผนที่รวบรวมจากเว็บไซต์ baania และอาจไม่เป็นปัจจุบัน ราคาประมาณคำนวณจากราคาเสนอขายด้วยโมเดล ไม่ใช่การประเมินราคาทางการ จึงไม่ควรใช้เป็นข้อมูลเดียวในการตัดสินใจซื้อ ขาย หรือลงทุน` },
   { p: 'เจ้าของเว็บไซต์จริงควรเขียนเงื่อนไขของตนเองและให้ผู้เชี่ยวชาญด้านกฎหมายตรวจสอบก่อนเผยแพร่' },
 ];
 
@@ -94,7 +94,7 @@ export function PrivacyPage() {
   useLang();
   return (
     <DocPage
-      title="Test"
+      title="Privacy Policy"
       metaTitle={`Privacy Policy | ${BRAND}`}
       label="Privacy document"
       lead={`This policy explains how we handle your personal data and your rights as a ${BRAND} user.`}
@@ -111,7 +111,7 @@ export function TermsPage() {
       metaTitle={`Terms of Service | ${BRAND}`}
       label="Terms document"
       lead={`These sample terms explain how the ${BRAND} demo site may be used.`}
-      closing="This demo site uses invented data for display only."
+      closing="Listings come from baania. Price estimates are not official appraisals."
       blocks={TERMS}
     />
   );

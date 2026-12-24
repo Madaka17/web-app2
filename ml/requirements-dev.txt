@@ -1,0 +1,6 @@
+# Tests, tuning and scraping; the API does not need these.
+-r requirements.txt
+pytest==9.2.0
+optuna==5.1.0
+pypdfium2==5.16.0
+curl_cffi==0.17.1
