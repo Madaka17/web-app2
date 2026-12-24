@@ -94,6 +94,13 @@ Map click, on the 14,075 October test rows both models scored (`fold_lock_oct`):
 - `cv.py` was not rerun: `cv_metrics.json` and the cross-validation tables are from the
   previous model.
 
+**Retrain with the recovered land rows: not adopted.** `load_raw` used to drop baania
+land whose `area_sqm` is 0. Reading its square wa instead adds 3,898 fit rows after
+deduplication. The model trained on them (`models_land`) ties with the served one on the
+14,842 shared test rows (11.71% against 11.70%). Land improved there (470 rows, 30.21% to
+28.31%) but got worse on the 2026-12-15 listings (42 rows, 21.16% to 26.01%). The fix
+stays in `load_raw`, so the next retrain uses those rows.
+
 To retrain, set these and run `train_models.py`, then `calibrate.py` and
 `score_listings.py`:
 
